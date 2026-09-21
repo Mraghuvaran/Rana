@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Pulse</string>
+    <string name="assistant_label">Pulse Assistant</string>
+    <string name="assistant_description">Agentic voice assistant capable of intent planning and mobile device execution.</string>
+    <string name="voice_interaction_service_description">Pulse Voice Interaction Service for long-press power and assist invocation.</string>
+    
+    <!-- Setup & Assistant -->
+    <string name="setup_title">Make Pulse your default digital assistant</string>
+    <string name="setup_subtitle">Enable long-press power button and assist gesture activation</string>
+    <string name="status_default_assistant">Default Assistant: Active</string>
+    <string name="status_not_default">Not default assistant yet</string>
+    <string name="btn_set_default">Set as Default Assistant</string>
+    <string name="btn_device_settings">Open Assistant Settings</string>
+    
+    <string name="accessibility_service_description">Pulse Agent accessibility service for on-device UI inspection, autonomous navigation, and gesture execution.</string>
+    <string name="status_accessibility_active">Accessibility Automation: Active</string>
+    <string name="status_accessibility_inactive">Accessibility Automation: Disabled</string>
+    <string name="btn_enable_accessibility">Enable Accessibility</string>
+    
+    <!-- States -->
+    <string name="state_idle">Ready</string>
+    <string name="state_listening">Listening…</string>
+    <string name="state_thinking">Planning…</string>
+    <string name="state_executing">Executing…</string>
+    <string name="state_confirmation">Confirmation Required</string>
+    <string name="state_success">Done</string>
+    <string name="state_error">Action Halted</string>
+</resources>

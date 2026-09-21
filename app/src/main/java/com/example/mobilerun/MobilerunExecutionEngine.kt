@@ -1,0 +1,128 @@
+package com.example.mobilerun
+
+import android.content.Context
+import com.example.agent.AgentTask
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+class MobilerunExecutionEngine(
+    private val context: Context? = null,
+    private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Default)
+) : MobileExecutionEngine {
+
+    private val _currentSteps = MutableStateFlow<List<ExecutionStep>>(emptyList())
+    override val currentSteps: StateFlow<List<ExecutionStep>> = _currentSteps.asStateFlow()
+
+    private val _currentStatus = MutableStateFlow(ExecutionStatus.CREATED)
+    override val currentStatus: StateFlow<ExecutionStatus> = _currentStatus.asStateFlow()
+
+    private val _activeStepTitle = MutableStateFlow("")
+    override val activeStepTitle: StateFlow<String> = _activeStepTitle.asStateFlow()
+
+    private var activeJob: Job? = null
+    private var activeHandle: ExecutionHandle? = null
+    private var confirmationDeferred: CompletableDeferred<Boolean>? = null
+
+    override suspend fun start(task: AgentTask): ExecutionHandle {
+        activeJob?.cancel()
+        val handleId = UUID.randomUUID().toString().take(6)
+        val handle = ExecutionHandle(taskId = task.id, handleId = handleId)
+        activeHandle = handle
+
+        val steps = task.plannedSteps.mapIndexed { index, stepTitle ->
+            ExecutionStep(
+                index = index,
+                title = stepTitle,
+                state = if (index == 0) StepState.RUNNING else StepState.PENDING
+            )
+        }
+        _currentSteps.value = steps
+        _currentStatus.value = ExecutionStatus.RUNNING
+        _activeStepTitle.value = steps.firstOrNull()?.title ?: "Starting execution"
+
+        activeJob = coroutineScope.launch {
+            try {
+                for (i in steps.indices) {
+                    val step = _currentSteps.value[i]
+                    _activeStepTitle.value = step.title
+
+                    // Update steps: current is RUNNING
+                    _currentSteps.value = _currentSteps.value.mapIndexed { idx, s ->
+                        when {
+                            idx < i -> s.copy(state = StepState.COMPLETED)
+                            idx == i -> s.copy(state = StepState.RUNNING)
+                            else -> s.copy(state = StepState.PENDING)
+                        }
+                    }
+
+                    var stepDetail: String? = null
+
+                    // Check if this step requires confirmation pause
+                    if (step.title.contains("FIREWALL CHECK", ignoreCase = true) ||
+                        step.title.contains("Awaiting confirmation", ignoreCase = true)) {
+                        _currentStatus.value = ExecutionStatus.PAUSED
+                        confirmationDeferred = CompletableDeferred()
+                        val confirmed = confirmationDeferred?.await() ?: false
+                        if (!confirmed) {
+                            _currentSteps.value = _currentSteps.value.mapIndexed { idx, s ->
+                                if (idx == i) s.copy(state = StepState.FAILED, detail = "Action cancelled by user") else s
+                            }
+                            _currentStatus.value = ExecutionStatus.CANCELLED
+                            _activeStepTitle.value = "Action cancelled"
+                            return@launch
+                        }
+                        _currentStatus.value = ExecutionStatus.RUNNING
+                        stepDetail = "User confirmed action"
+                    } else {
+                        // Execute mobile device or accessibility action
+                        stepDetail = MobileActionExecutor.executeStepAction(
+                            context = context,
+                            stepTitle = step.title,
+                            targetApp = task.targetApp,
+                            payloadPreview = task.payloadPreview
+                        )
+                    }
+
+                    // Mark completed with action detail
+                    _currentSteps.value = _currentSteps.value.mapIndexed { idx, s ->
+                        if (idx == i) s.copy(state = StepState.COMPLETED, detail = stepDetail) else s
+                    }
+                }
+
+                _currentStatus.value = ExecutionStatus.COMPLETED
+                _activeStepTitle.value = "Completed successfully"
+            } catch (e: CancellationException) {
+                _currentStatus.value = ExecutionStatus.CANCELLED
+                _activeStepTitle.value = "Execution stopped"
+            } catch (e: Exception) {
+                _currentStatus.value = ExecutionStatus.FAILED
+                _activeStepTitle.value = "Execution failed: ${e.message}"
+            }
+        }
+
+        return handle
+    }
+
+    override suspend fun status(handle: ExecutionHandle): ExecutionStatus {
+        return _currentStatus.value
+    }
+
+    override suspend fun cancel(handle: ExecutionHandle) {
+        confirmationDeferred?.complete(false)
+        activeJob?.cancel()
+        _currentStatus.value = ExecutionStatus.CANCELLED
+        _activeStepTitle.value = "Task cancelled by user"
+    }
+
+    override suspend fun resumeAfterConfirmation(handle: ExecutionHandle) {
+        confirmationDeferred?.complete(true)
+    }
+}

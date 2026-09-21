@@ -1,0 +1,6 @@
+{
+  "name": "Pulse",
+  "description": "Agentic Android voice assistant powered by intent planning, action firewall, and device execution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

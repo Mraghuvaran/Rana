@@ -9,7 +9,11 @@ import com.example.agent.RiskLevel
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import java.util.UUID
 
 class GeminiAgentPlanner(
@@ -18,6 +22,9 @@ class GeminiAgentPlanner(
     private val tag = "GeminiAgentPlanner"
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val planAdapter = moshi.adapter(LLMPlanResponse::class.java)
+
+    private val _apiStatus = MutableStateFlow("Ready")
+    val apiStatus: StateFlow<String> = _apiStatus.asStateFlow()
 
     data class ConversationTurn(
         val role: String,
@@ -36,8 +43,9 @@ class GeminiAgentPlanner(
     ): Result<AgentTask> = withContext(Dispatchers.IO) {
         val apiKey = BuildConfig.GEMINI_API_KEY
         if (apiKey.isNullOrBlank() || apiKey == "MY_GEMINI_API_KEY") {
+            _apiStatus.value = "Local Cognitive Engine (API key not set)"
             return@withContext Result.failure(
-                IllegalStateException("Gemini API key is not configured. Please set GEMINI_API_KEY in the AI Studio Secrets panel.")
+                IllegalStateException("Gemini API key is not configured.")
             )
         }
 
@@ -105,65 +113,84 @@ class GeminiAgentPlanner(
             )
         )
 
-        try {
-            Log.d(tag, "Sending request to Gemini API (gemini-3.5-flash)...")
-            val response = apiService.generateContent(apiKey = apiKey, request = request)
+        val modelsToTry = listOf("gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash")
+        var lastError: Exception? = null
 
-            if (response.error != null) {
-                Log.e(tag, "Gemini API error: ${response.error.message}")
-                return@withContext Result.failure(Exception(response.error.message ?: "Gemini API error"))
+        for (model in modelsToTry) {
+            try {
+                Log.d(tag, "Sending request to Gemini API with model $model...")
+                val response = apiService.generateContent(model = model, apiKey = apiKey, request = request)
+
+                if (response.error != null) {
+                    val errMsg = response.error.message ?: "Gemini API error"
+                    Log.e(tag, "Model $model error: $errMsg")
+                    lastError = Exception(errMsg)
+                    continue
+                }
+
+                val textResponse = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
+                if (textResponse.isNullOrBlank()) {
+                    lastError = Exception("Gemini returned empty text")
+                    continue
+                }
+
+                Log.d(tag, "Gemini $model response received: $textResponse")
+
+                // Extract JSON object safely
+                val startIndex = textResponse.indexOf('{')
+                val endIndex = textResponse.lastIndexOf('}')
+                val cleanedJson = if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
+                    textResponse.substring(startIndex, endIndex + 1)
+                } else {
+                    textResponse.replace("```json", "").replace("```", "").trim()
+                }
+
+                val plan = planAdapter.fromJson(cleanedJson)
+                    ?: throw Exception("Failed to parse LLM plan JSON")
+
+                val taskId = UUID.randomUUID().toString().take(8)
+                val mappedRisk = when (plan.riskLevel.uppercase()) {
+                    "HIGH_RISK" -> RiskLevel.HIGH_RISK
+                    "SENSITIVE" -> RiskLevel.SENSITIVE
+                    else -> RiskLevel.SAFE
+                }
+                val mappedPolicy = when (plan.confirmationPolicy.uppercase()) {
+                    "ALWAYS_ASK" -> ConfirmationPolicy.ALWAYS_ASK
+                    "AUTONOMOUS" -> ConfirmationPolicy.AUTONOMOUS
+                    else -> ConfirmationPolicy.SMART_FIREWALL
+                }
+
+                val task = AgentTask(
+                    id = taskId,
+                    userRequest = userPrompt,
+                    goal = plan.goal,
+                    deviceContext = deviceContext,
+                    constraints = plan.constraints ?: emptyList(),
+                    confirmationPolicy = mappedPolicy,
+                    riskLevel = mappedRisk,
+                    plannedSteps = if (plan.plannedSteps.isNotEmpty()) plan.plannedSteps else listOf("Executing requested instruction"),
+                    targetApp = plan.targetApp,
+                    payloadPreview = plan.payloadPreview,
+                    resultSummary = plan.spokenNarration
+                )
+
+                // Save in conversation memory
+                conversationHistory.add(ConversationTurn("user", userPrompt))
+                conversationHistory.add(ConversationTurn("agent", plan.goal))
+
+                _apiStatus.value = "Gemini LLM Active ($model)"
+                return@withContext Result.success(task)
+            } catch (e: HttpException) {
+                val errorBody = e.response()?.errorBody()?.string()
+                Log.e(tag, "HttpException for model $model (${e.code()}): $errorBody")
+                lastError = Exception("HTTP ${e.code()}: $errorBody", e)
+            } catch (e: Exception) {
+                Log.e(tag, "Exception calling model $model: ${e.message}", e)
+                lastError = e
             }
-
-            val textResponse = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-            if (textResponse.isNullOrBlank()) {
-                return@withContext Result.failure(Exception("Gemini returned an empty response"))
-            }
-
-            Log.d(tag, "Gemini raw response: $textResponse")
-
-            // Clean any potential markdown wrapping
-            val cleanedJson = textResponse
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-
-            val plan = planAdapter.fromJson(cleanedJson)
-                ?: return@withContext Result.failure(Exception("Failed to parse LLM plan JSON"))
-
-            val taskId = UUID.randomUUID().toString().take(8)
-            val mappedRisk = when (plan.riskLevel.uppercase()) {
-                "HIGH_RISK" -> RiskLevel.HIGH_RISK
-                "SENSITIVE" -> RiskLevel.SENSITIVE
-                else -> RiskLevel.SAFE
-            }
-            val mappedPolicy = when (plan.confirmationPolicy.uppercase()) {
-                "ALWAYS_ASK" -> ConfirmationPolicy.ALWAYS_ASK
-                "AUTONOMOUS" -> ConfirmationPolicy.AUTONOMOUS
-                else -> ConfirmationPolicy.SMART_FIREWALL
-            }
-
-            val task = AgentTask(
-                id = taskId,
-                userRequest = userPrompt,
-                goal = plan.goal,
-                deviceContext = deviceContext,
-                constraints = plan.constraints ?: emptyList(),
-                confirmationPolicy = mappedPolicy,
-                riskLevel = mappedRisk,
-                plannedSteps = if (plan.plannedSteps.isNotEmpty()) plan.plannedSteps else listOf("Executing requested instruction"),
-                targetApp = plan.targetApp,
-                payloadPreview = plan.payloadPreview,
-                resultSummary = plan.spokenNarration
-            )
-
-            // Save in conversation memory
-            conversationHistory.add(ConversationTurn("user", userPrompt))
-            conversationHistory.add(ConversationTurn("agent", plan.goal))
-
-            Result.success(task)
-        } catch (e: Exception) {
-            Log.e(tag, "Failed to call Gemini API: ${e.message}", e)
-            Result.failure(e)
         }
+
+        _apiStatus.value = "Local Cognitive Engine (Fallback: ${lastError?.message?.take(30) ?: "offline"})"
+        return@withContext Result.failure(lastError ?: Exception("Unknown error in GeminiAgentPlanner"))
     }
 }

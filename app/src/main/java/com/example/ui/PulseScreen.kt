@@ -307,22 +307,14 @@ fun PulseScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 2. Live Theme Switcher Bar (All 6 Themes)
-            ThemeSelectorBar(
-                currentTheme = currentTheme,
-                onThemeSelected = onThemeChanged
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Gemini Live Voice & Hands-free Talk Back Info Bar
+            // 2. Gemini Live Voice & Hands-free Talk Back Info Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(theme.surfaceCard.copy(alpha = 0.6f))
-                    .border(1.dp, theme.border.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(theme.surfaceCard)
+                    .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -332,16 +324,16 @@ fun PulseScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(if (isLiveVoiceActive) theme.primary else theme.success)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "GEMINI LIVE • ${selectedVoice.voiceName.uppercase()}",
+                        text = "GEMINI MULTIMODAL LIVE • ${selectedVoice.voiceName.uppercase()}",
                         fontFamily = fontFamily,
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = theme.primary
                     )
@@ -351,21 +343,22 @@ fun PulseScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
+                        .background(if (continuousDialogue) theme.primary.copy(alpha = 0.15f) else Color.Transparent)
                         .clickable { orchestrator.toggleContinuousDialogue() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = if (continuousDialogue) "TALK BACK: ON" else "TALK BACK: OFF",
                         fontFamily = fontFamily,
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 9.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (continuousDialogue) theme.primary else theme.textMuted
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 3. Default Assistant & Accessibility Setup Banner
             val isAccessibilityActive = PulseAccessibilityService.isAccessibilityEnabled(context)
@@ -387,85 +380,14 @@ fun PulseScreen(
                 }
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            // 4. Visualizer Mode Switcher Pill (Arc Dial Gauge vs LiveKit Floating Orb)
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(theme.surfaceCard)
-                    .border(1.dp, theme.border, RoundedCornerShape(20.dp))
-                    .padding(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (visualizerMode == VisualizerMode.ARC_DIAL) theme.primary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { visualizerMode = VisualizerMode.ARC_DIAL }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.GraphicEq,
-                            contentDescription = null,
-                            tint = if (visualizerMode == VisualizerMode.ARC_DIAL) theme.primary else theme.textMuted,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Arc Dial",
-                            fontFamily = fontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = if (visualizerMode == VisualizerMode.ARC_DIAL) FontWeight.Bold else FontWeight.Normal,
-                            color = if (visualizerMode == VisualizerMode.ARC_DIAL) theme.primary else theme.textMuted
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (visualizerMode == VisualizerMode.LIVEKIT_ORB) theme.primary.copy(alpha = 0.2f) else Color.Transparent)
-                        .clickable { visualizerMode = VisualizerMode.LIVEKIT_ORB }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.RadioButtonChecked,
-                            contentDescription = null,
-                            tint = if (visualizerMode == VisualizerMode.LIVEKIT_ORB) theme.primary else theme.textMuted,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "LiveKit Orb",
-                            fontFamily = fontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = if (visualizerMode == VisualizerMode.LIVEKIT_ORB) FontWeight.Bold else FontWeight.Normal,
-                            color = if (visualizerMode == VisualizerMode.LIVEKIT_ORB) theme.primary else theme.textMuted
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // 5. Central Hero Visualizer
-            if (visualizerMode == VisualizerMode.ARC_DIAL) {
-                ArcVisualizerDial(
-                    state = state,
-                    audioLevel = audioLevel,
-                    onMicClick = onMicClicked
-                )
-            } else {
-                ListeningOrb(
-                    state = state,
-                    audioLevel = audioLevel,
-                    size = 148.dp,
-                    onClick = onMicClicked
-                )
-            }
+            // 4. Central Hero Arc Visualizer Dial
+            ArcVisualizerDial(
+                state = state,
+                audioLevel = audioLevel,
+                onMicClick = onMicClicked
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 

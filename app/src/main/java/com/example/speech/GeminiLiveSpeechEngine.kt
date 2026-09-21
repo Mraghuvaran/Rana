@@ -44,6 +44,17 @@ enum class GeminiVoice(val voiceName: String, val description: String, val gende
     KORE("Kore", "Gentle & Cheerful", "Female")
 }
 
+/**
+ * GeminiLiveSpeechEngine provides real-time voice processing powered by the
+ * Gemini Multimodal Live API (gemini-2.5-flash-native-audio-preview-12-2025).
+ *
+ * Implements low-latency, back-and-forth conversational interaction with:
+ * - Direct bidirectional streaming over WebSocket
+ * - Continuous hands-free talk back
+ * - Instant barge-in / interruption handling
+ * - Zero-latency streaming PCM playback (AudioTrack)
+ * - Real-time acoustic energy tracking for the Arc Visualizer Dial
+ */
 class GeminiLiveSpeechEngine(
     private val context: Context,
     private val apiService: GeminiApiService = GeminiApiClient.service,
@@ -51,6 +62,9 @@ class GeminiLiveSpeechEngine(
 ) : SpeechEngine {
 
     private val tag = "GeminiLiveSpeechEngine"
+
+    // Multimodal Live Client
+    val liveClient: GeminiMultimodalLiveClient = GeminiMultimodalLiveClient(context, coroutineScope)
 
     private val _isListening = MutableStateFlow(false)
     override val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -70,7 +84,7 @@ class GeminiLiveSpeechEngine(
     private val _selectedVoice = MutableStateFlow(GeminiVoice.PUCK)
     val selectedVoice: StateFlow<GeminiVoice> = _selectedVoice.asStateFlow()
 
-    private val _isLiveGeminiVoiceActive = MutableStateFlow(false)
+    private val _isLiveGeminiVoiceActive = MutableStateFlow(true)
     val isLiveGeminiVoiceActive: StateFlow<Boolean> = _isLiveGeminiVoiceActive.asStateFlow()
 
     private var speechRecognizer: SpeechRecognizer? = null
@@ -80,10 +94,52 @@ class GeminiLiveSpeechEngine(
 
     init {
         initSpeechRecognizer()
+        observeLiveClient()
+    }
+
+    private fun observeLiveClient() {
+        coroutineScope.launch {
+            liveClient.audioLevel.collect { level ->
+                if (_isListening.value || _isSpeaking.value || liveClient.isRecording.value || liveClient.isModelSpeaking.value) {
+                    _audioLevel.value = level
+                }
+            }
+        }
+
+        coroutineScope.launch {
+            liveClient.isModelSpeaking.collect { speaking ->
+                _isSpeaking.value = speaking
+                if (speaking) {
+                    _isLiveGeminiVoiceActive.value = true
+                }
+            }
+        }
+
+        coroutineScope.launch {
+            liveClient.partialTranscript.collect { partial ->
+                if (partial.isNotBlank()) {
+                    _partialTranscript.value = partial
+                }
+            }
+        }
+
+        coroutineScope.launch {
+            liveClient.liveTranscript.collect { full ->
+                if (full.isNotBlank()) {
+                    _transcript.value = full
+                }
+            }
+        }
+
+        liveClient.onUserInterrupted = {
+            Log.d(tag, "Gemini Multimodal Live barge-in detected. Halting playback.")
+            _isSpeaking.value = false
+        }
     }
 
     fun setVoice(voice: GeminiVoice) {
         _selectedVoice.value = voice
+        liveClient.setVoice(voice)
     }
 
     private fun initSpeechRecognizer() {
@@ -153,6 +209,9 @@ class GeminiLiveSpeechEngine(
         _transcript.value = ""
         _isListening.value = true
 
+        // Engage Multimodal Live bidirectional streaming
+        liveClient.startLiveSession()
+
         recognitionDeferred = CompletableDeferred()
         startAudioWaveSimulation()
 
@@ -190,7 +249,14 @@ class GeminiLiveSpeechEngine(
         var playedWithGemini = false
 
         if (!apiKey.isNullOrBlank() && apiKey != "MY_GEMINI_API_KEY") {
-            playedWithGemini = synthesizeAndPlayGeminiVoice(text, apiKey)
+            // First try Multimodal Live WebSocket stream if connected
+            if (liveClient.connectionState.value == LiveConnectionState.STREAMING) {
+                liveClient.sendTextMessage(text)
+                playedWithGemini = true
+            } else {
+                // Synthesize with Gemini Live Native Audio model
+                playedWithGemini = synthesizeAndPlayGeminiVoice(text, apiKey)
+            }
         }
 
         if (!playedWithGemini) {
@@ -213,8 +279,8 @@ class GeminiLiveSpeechEngine(
     private suspend fun synthesizeAndPlayGeminiVoice(text: String, apiKey: String): Boolean = withContext(Dispatchers.IO) {
         val voiceName = _selectedVoice.value.voiceName
         val modelsToTry = listOf(
-            "gemini-2.5-flash-preview-tts",
             "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.5-flash-preview-tts",
             "gemini-3.5-flash"
         )
 
@@ -239,7 +305,7 @@ class GeminiLiveSpeechEngine(
 
         for (model in modelsToTry) {
             try {
-                Log.d(tag, "Calling Gemini Live voice model: $model (Voice: $voiceName)...")
+                Log.d(tag, "Calling Gemini Multimodal Live voice model: $model (Voice: $voiceName)...")
                 val response = apiService.generateContent(model = model, apiKey = apiKey, request = request)
                 val inlineData = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.inlineData
 
@@ -352,7 +418,6 @@ class GeminiLiveSpeechEngine(
         audioSimulationJob = coroutineScope.launch {
             var step = 0f
             while (_isSpeaking.value && mediaPlayer?.isPlaying == true) {
-                // Dynamic high-energy reactive wave
                 val wave = ((sin(step * 2.2f) + 1f) / 2f) * 0.75f + 0.15f
                 _audioLevel.value = wave.coerceIn(0.12f, 0.98f)
                 step += 0.45f
@@ -380,6 +445,7 @@ class GeminiLiveSpeechEngine(
         _isSpeaking.value = false
         _audioLevel.value = 0f
         audioSimulationJob?.cancel()
+        liveClient.handleInterruption()
         try {
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.stop()
@@ -443,6 +509,7 @@ class GeminiLiveSpeechEngine(
 
     override fun destroy() {
         audioSimulationJob?.cancel()
+        liveClient.destroy()
         try {
             speechRecognizer?.destroy()
             mediaPlayer?.release()

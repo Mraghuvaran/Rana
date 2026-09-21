@@ -19,16 +19,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Assistant
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
@@ -59,8 +61,8 @@ import com.example.ui.theme.PulseThemeType
 
 @Composable
 fun PulseSettingsDialog(
-    selectedTheme: PulseThemeType,
-    onThemeChanged: (PulseThemeType) -> Unit,
+    selectedTheme: PulseThemeType = PulseThemeType.WARM_MINIMAL,
+    onThemeChanged: (PulseThemeType) -> Unit = {},
     isStrictMode: Boolean,
     onStrictModeChanged: (Boolean) -> Unit,
     isDefaultAssistant: Boolean,
@@ -115,17 +117,17 @@ fun PulseSettingsDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 1. Live Theme Switching Section
+                // 1. Set as Default Assistant Section
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Default.Palette,
+                        imageVector = Icons.Default.Assistant,
                         contentDescription = null,
                         tint = theme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "APP THEME & PALETTE",
+                        text = "DEFAULT ASSISTANT",
                         fontFamily = fontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = theme.primary,
@@ -135,10 +137,70 @@ fun PulseSettingsDialog(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
-                ThemeSelectorBar(
-                    currentTheme = selectedTheme,
-                    onThemeSelected = onThemeChanged
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(theme.surfaceCard)
+                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isDefaultAssistant) "Default Assistant Active" else "Not Set as Default",
+                                fontFamily = fontFamily,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDefaultAssistant) theme.success else theme.textPrimary
+                            )
+                            Text(
+                                text = if (isDefaultAssistant)
+                                    "Hold power button or corner swipe to summon Pulse"
+                                else
+                                    "Make Pulse your primary Android device assistant",
+                                fontFamily = fontFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = theme.textMuted
+                            )
+                        }
+
+                        if (!isDefaultAssistant) {
+                            Button(
+                                onClick = onSetDefaultAssistant,
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = theme.primary,
+                                    contentColor = if (theme.isDark) Color.Black else Color.White
+                                ),
+                                modifier = Modifier.testTag("dialog_set_default_assistant_btn")
+                            ) {
+                                Text("Set Default", fontFamily = fontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = theme.success,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "ACTIVE",
+                                    fontFamily = fontFamily,
+                                    color = theme.success,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(18.dp))
 
@@ -284,7 +346,7 @@ fun PulseSettingsDialog(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // 4. AI Engine & LLM Status
+                // 4. AI Engine & LLM Status (Gemini 3.1 Flash-Lite)
                 Text(
                     text = "AI ENGINE & LLM",
                     fontFamily = fontFamily,
@@ -328,7 +390,7 @@ fun PulseSettingsDialog(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (hasApiKey) "Gemini Live Audio + 3.5 Flash" else "Local Cognitive Engine",
+                                text = if (hasApiKey) "Gemini 3.1 Flash-Lite Active" else "Local Cognitive Engine",
                                 fontFamily = fontFamily,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -336,7 +398,7 @@ fun PulseSettingsDialog(
                             )
                             Text(
                                 text = if (hasApiKey)
-                                    "Direct streaming Gemini Live Neural Audio + Intent Planner"
+                                    "Fastest low-latency reasoning + streaming Neural Live Audio"
                                 else
                                     "Add GEMINI_API_KEY in Secrets for live neural voice & planning",
                                 fontFamily = fontFamily,

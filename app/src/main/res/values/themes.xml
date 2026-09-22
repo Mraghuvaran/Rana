@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <!--
+      Pulse Aurora launch theme.
+
+      windowBackground is set to the app canvas so the hand-off from the splash to the
+      first Compose frame is seamless — the previous DeviceDefault background produced a
+      bright flash on every cold start.
+    -->
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/pulse_ink</item>
+    </style>
 </resources>

@@ -12,6 +12,8 @@ import com.example.agent.AgentOrchestrator
 import com.example.agent.TaskPlanner
 import com.example.assistant.AssistantRoleManager
 import com.example.mobilerun.MobilerunExecutionEngine
+import com.example.mcp.AgentRuntime
+import com.example.mcp.PulseMcpServer
 import com.example.speech.GeminiLiveSpeechEngine
 import com.example.ui.PulseScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -40,15 +42,22 @@ class MainActivity : ComponentActivity() {
             speechEngine = speechEngine,
             executionEngine = executionEngine,
             taskPlanner = TaskPlanner(),
-            firewall = ActionFirewall()
+            firewall = ActionFirewall(),
+            appContext = applicationContext
         )
+
+        // The bridge is started by PulseApplication (process-scoped). This is a
+        // deliberate re-assert: it is idempotent, so rotation cannot flap the
+        // socket, and it points the bridge at whichever console is alive now.
+        AgentRuntime.attach(this, orchestrator)
+        PulseMcpServer.start()
 
         handleAssistIntent(intent)
 
         val autoListen = intent?.getBooleanExtra("EXTRA_AUTO_LISTEN", false) == true
 
         setContent {
-            var currentTheme by remember { mutableStateOf(PulseThemeType.WARM_MINIMAL) }
+            var currentTheme by remember { mutableStateOf(PulseThemeType.AURORA) }
             MyApplicationTheme(themeType = currentTheme) {
                 PulseScreen(
                     orchestrator = orchestrator,
@@ -79,6 +88,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (isFinishing) {
+            // The console is going away for good; the bridge stays listening but
+            // reports the agent as unavailable rather than pointing at a dead one.
+            AgentRuntime.detach(orchestrator)
+        }
         speechEngine.destroy()
     }
 }

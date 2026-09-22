@@ -1,6 +1,5 @@
 package com.example.ui
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,41 +18,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.Air
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Flight
-import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.LocalPulseFontFamily
-import com.example.ui.theme.LocalPulseTheme
+import com.example.ui.theme.LocalAurora
+import com.example.ui.theme.auroraLabel
 
 data class SmartDeviceAction(
     val title: String,
@@ -72,43 +59,43 @@ data class DemoTask(
     val tag: String
 )
 
+/**
+ * What Pulse can do, offered as a starting point.
+ *
+ * These are real, runnable prompts rather than decorative tiles — tapping one submits
+ * it straight to the agent, which is the fastest way for a new user to see the orb
+ * actually move through its states.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DemoTaskPresets(
     onSelectPrompt: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val theme = LocalPulseTheme.current
-    val fontFamily = LocalPulseFontFamily.current
-
-    val smartActions = listOf(
+    val capabilities = listOf(
         SmartDeviceAction(
-            title = "Messaging Flow",
-            countLabel = "4 Actions",
+            title = "Message someone",
+            countLabel = "MESSAGING",
             prompt = "Send Sarah a WhatsApp saying I'm running 10 minutes late",
-            icon = Icons.AutoMirrored.Filled.Message,
-            initialActive = true
+            icon = Icons.AutoMirrored.Filled.Message
         ),
         SmartDeviceAction(
-            title = "Ambient Audio",
-            countLabel = "2 Devices",
+            title = "Play music",
+            countLabel = "AUDIO",
             prompt = "Play my chill electronic playlist on Spotify",
-            icon = Icons.Default.MusicNote,
-            initialActive = true
+            icon = Icons.Default.MusicNote
         ),
         SmartDeviceAction(
-            title = "Safety & Firewall",
-            countLabel = "8 Rules",
+            title = "Check the firewall",
+            countLabel = "SAFETY",
             prompt = "Show my active firewall rules and security barriers",
-            icon = Icons.Default.Security,
-            initialActive = true
+            icon = Icons.Default.Security
         ),
         SmartDeviceAction(
-            title = "Smart Climate",
-            countLabel = "3 Devices",
+            title = "Set the climate",
+            countLabel = "HOME",
             prompt = "Set living room air conditioner to 24°C cool mode",
-            icon = Icons.Default.Air,
-            initialActive = false
+            icon = Icons.Default.Air
         )
     )
 
@@ -118,45 +105,45 @@ fun DemoTaskPresets(
             prompt = "Send Rahul a WhatsApp saying I'm running 20 minutes late",
             icon = Icons.AutoMirrored.Filled.Message,
             isSensitive = true,
-            tag = "Sensitive"
+            tag = "Asks first"
         ),
         DemoTask(
             title = "Flights to Delhi",
             prompt = "Find the cheapest flight from Bangalore to Delhi this Friday after 6 PM, show me the three best options, and don't book anything",
             icon = Icons.Default.Flight,
-            tag = "Autonomous"
+            tag = "Just looks"
         ),
         DemoTask(
-            title = "Buy Shoes (Firewall)",
+            title = "Buy shoes",
             prompt = "Buy these running shoes for ₹2,499",
             icon = Icons.Default.ShoppingBag,
             isHighRisk = true,
-            tag = "High Risk"
+            tag = "Spends money"
         ),
         DemoTask(
-            title = "Navigate Home",
+            title = "Navigate home",
             prompt = "Open Maps and navigate home",
             icon = Icons.Default.Map,
-            tag = "Autonomous"
+            tag = "Just looks"
         ),
         DemoTask(
-            title = "Toggle Flashlight",
+            title = "Flashlight on",
             prompt = "Turn on flashlight",
             icon = Icons.Default.FlashlightOn,
             tag = "Hardware"
         ),
         DemoTask(
-            title = "10 Min Timer",
+            title = "10 min timer",
             prompt = "Set a timer for 10 minutes",
             icon = Icons.Default.Timer,
             tag = "Device"
         ),
         DemoTask(
-            title = "Calendar Review",
+            title = "Calendar review",
             prompt = "Create a meeting tomorrow at 3 PM called Product Review",
             icon = Icons.Default.Today,
             isSensitive = true,
-            tag = "Sensitive"
+            tag = "Asks first"
         )
     )
 
@@ -165,159 +152,54 @@ fun DemoTaskPresets(
             .fillMaxWidth()
             .testTag("demo_task_presets")
     ) {
-        // 1. Telemetry / Energy Bar (Inspired by the '932 kWh' card in reference image)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(theme.cornerRadius))
-                .background(theme.surfaceCard)
-                .border(1.dp, theme.border, RoundedCornerShape(theme.cornerRadius))
-                .clickable { onSelectPrompt("Check system status and performance telemetry") }
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(theme.primary.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = "Power Metrics",
-                        tint = theme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "948",
-                            fontFamily = fontFamily,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = theme.textPrimary
-                        )
-                        Text(
-                            text = " ops",
-                            fontFamily = fontFamily,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = theme.textMuted
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(theme.primary.copy(alpha = 0.15f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "ZERO LATENCY",
-                                fontFamily = fontFamily,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = theme.primary
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Real-time LiveKit Voice & Mobilerun Execution",
-                        fontFamily = fontFamily,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = theme.textSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = "Details",
-                tint = theme.textMuted,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 2. Smart Device & Action 4-Grid Cards (Inspired by the 4 devices in reference image)
-        Text(
-            text = "AGENT AUTOMATION & INTEGRATIONS",
-            fontFamily = fontFamily,
-            style = MaterialTheme.typography.labelSmall,
-            color = theme.textSecondary,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.2.sp
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
+        Text(text = "WHAT PULSE CAN DO", style = auroraLabel(9), color = LocalAurora.current.textMuted)
+        Spacer(Modifier.height(10.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Row 1
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SmartGridCard(
-                    action = smartActions[0],
-                    onExecute = { onSelectPrompt(smartActions[0].prompt) },
+                CapabilityCard(
+                    action = capabilities[0],
+                    onExecute = { onSelectPrompt(capabilities[0].prompt) },
                     modifier = Modifier.weight(1f)
                 )
-                SmartGridCard(
-                    action = smartActions[1],
-                    onExecute = { onSelectPrompt(smartActions[1].prompt) },
+                CapabilityCard(
+                    action = capabilities[1],
+                    onExecute = { onSelectPrompt(capabilities[1].prompt) },
                     modifier = Modifier.weight(1f)
                 )
             }
-            // Row 2
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SmartGridCard(
-                    action = smartActions[2],
-                    onExecute = { onSelectPrompt(smartActions[2].prompt) },
+                CapabilityCard(
+                    action = capabilities[2],
+                    onExecute = { onSelectPrompt(capabilities[2].prompt) },
                     modifier = Modifier.weight(1f)
                 )
-                SmartGridCard(
-                    action = smartActions[3],
-                    onExecute = { onSelectPrompt(smartActions[3].prompt) },
+                CapabilityCard(
+                    action = capabilities[3],
+                    onExecute = { onSelectPrompt(capabilities[3].prompt) },
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(Modifier.height(18.dp))
 
-        // 3. Workflow Quick-Trigger Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "VOICE INTENT PRESETS",
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.labelSmall,
-                color = theme.textSecondary,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.2.sp
-            )
-            Text(
-                text = "Tap to speak/run",
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.labelSmall,
-                color = theme.primary
-            )
+            Text(text = "QUICK START", style = auroraLabel(9), color = LocalAurora.current.textMuted)
+            Text(text = "tap to run", style = auroraLabel(9), color = LocalAurora.current.textMuted)
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(Modifier.height(10.dp))
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -336,20 +218,18 @@ fun DemoTaskPresets(
 }
 
 @Composable
-private fun SmartGridCard(
+private fun CapabilityCard(
     action: SmartDeviceAction,
     onExecute: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val theme = LocalPulseTheme.current
-    val fontFamily = LocalPulseFontFamily.current
-    var isEnabled by remember { mutableStateOf(action.initialActive) }
+    val au = LocalAurora.current
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(theme.cornerRadius))
-            .background(theme.surfaceCard)
-            .border(1.dp, theme.border, RoundedCornerShape(theme.cornerRadius))
+            .clip(RoundedCornerShape(16.dp))
+            .background(au.surface)
+            .border(1.dp, au.border, RoundedCornerShape(16.dp))
             .clickable { onExecute() }
             .padding(14.dp)
     ) {
@@ -358,70 +238,33 @@ private fun SmartGridCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = action.countLabel,
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.labelSmall,
-                color = theme.textMuted,
-                fontSize = 11.sp
-            )
+            Text(text = action.countLabel, style = auroraLabel(8), color = au.textMuted)
 
             Box(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(theme.primary.copy(alpha = 0.12f)),
+                    .background(au.raised),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = action.icon,
                     contentDescription = null,
-                    tint = theme.primary,
-                    modifier = Modifier.size(16.dp)
+                    tint = au.textSecondary,
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(14.dp))
 
         Text(
             text = action.title,
-            fontFamily = fontFamily,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = theme.textPrimary
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = au.textPrimary
         )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (isEnabled) "Active" else "Standby",
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isEnabled) theme.primary else theme.textMuted,
-                fontWeight = FontWeight.Medium
-            )
-
-            Switch(
-                checked = isEnabled,
-                onCheckedChange = {
-                    isEnabled = it
-                    if (it) onExecute()
-                },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = theme.secondary,
-                    checkedTrackColor = theme.primary,
-                    uncheckedThumbColor = theme.textMuted,
-                    uncheckedTrackColor = theme.surfaceVariant
-                ),
-                modifier = Modifier.size(width = 38.dp, height = 24.dp)
-            )
-        }
     }
 }
 
@@ -431,57 +274,42 @@ private fun PresetChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val theme = LocalPulseTheme.current
-    val fontFamily = LocalPulseFontFamily.current
+    val au = LocalAurora.current
 
-    val accentColor = when {
-        task.isHighRisk -> theme.danger
-        task.isSensitive -> theme.warning
-        else -> theme.primary
+    // Risk is signalled, never celebrated — the same three colours used everywhere else.
+    val accent = when {
+        task.isHighRisk -> au.danger
+        task.isSensitive -> au.caution
+        else -> au.textMuted
     }
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(theme.surfaceCard)
-            .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(50))
+            .background(au.surface)
+            .border(1.dp, au.border, RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 8.dp, end = 13.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(24.dp)
+                .size(6.dp)
                 .clip(CircleShape)
-                .background(accentColor.copy(alpha = 0.15f))
-        ) {
-            Icon(
-                imageVector = task.icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(13.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Column {
-            Text(
-                text = task.title,
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.bodySmall,
-                color = theme.textPrimary,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = task.tag,
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.labelSmall,
-                color = accentColor,
-                fontSize = 10.sp
-            )
-        }
+                .background(accent)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = task.title,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = au.textPrimary
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = task.tag,
+            style = auroraLabel(8),
+            color = au.textMuted
+        )
     }
 }
-

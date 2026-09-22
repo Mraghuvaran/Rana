@@ -33,6 +33,34 @@ class GeminiAgentPlanner(
 
     private val conversationHistory = mutableListOf<ConversationTurn>()
 
+    /**
+     * Fallback chain, newest first. Verified against the live API:
+     * 3.6-flash / 3.5-flash-lite / 3.1-flash-lite answer 200; the newest three are
+     * frequently saturated and return 503. `gemini-2.5-flash` was retired (404) and
+     * must never appear here again.
+     */
+    private val modelChain = listOf(
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite"
+    )
+
+    /**
+     * The first model that answered successfully, tried first on subsequent turns.
+     * Without this, every turn would re-pay the 503 latency of the saturated models
+     * at the head of the chain.
+     */
+    @Volatile
+    private var preferredModel: String? = null
+
+    private fun orderedModels(): List<String> {
+        val preferred = preferredModel ?: return modelChain
+        return listOf(preferred) + modelChain.filter { it != preferred }
+    }
+
     fun clearHistory() {
         conversationHistory.clear()
     }
@@ -83,6 +111,25 @@ class GeminiAgentPlanner(
               "spokenNarration": "Short spoken sentence for TTS narration"
             }
             Do NOT include markdown formatting or backticks. Return raw JSON only.
+
+            plannedSteps ARE EXECUTED, NOT NARRATED. The on-device runner dispatches on the
+            literal text of each step, so every step must be one physical action phrased as:
+              "Call <contact>"
+              "Open <app>"                 launch or switch app, nothing more
+              "Search for <text>"          types <text> into the field on screen now
+              "Type <text>"                types <text> into the field on screen now
+              "Tap <control label>"        taps the visible control carrying that exact label
+              "Send"
+              "Toggle flashlight" | "Set volume to <n>%" | "Start <n> minute timer"
+              "FIREWALL CHECK: <reason>"   the runner pauses here until the user answers
+            Whatever follows a colon in a Search or Type step is what gets typed — write the
+            real words there, not a description of them.
+
+            Never emit a step that only describes thinking, checking, verifying or reporting
+            ("Understanding request", "Checking availability", "Verifying the change",
+            "Accessing quick controls", "Presenting results"). The device cannot perform
+            those, the run halts on the first one, and the user is told it failed. Emit the
+            fewest steps that actually perform the request.
         """.trimIndent()
 
         val contextInfo = buildString {
@@ -113,7 +160,7 @@ class GeminiAgentPlanner(
             )
         )
 
-        val modelsToTry = listOf("gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash")
+        val modelsToTry = orderedModels()
         var lastError: Exception? = null
 
         for (model in modelsToTry) {
@@ -178,11 +225,14 @@ class GeminiAgentPlanner(
                 conversationHistory.add(ConversationTurn("user", userPrompt))
                 conversationHistory.add(ConversationTurn("agent", plan.goal))
 
-                _apiStatus.value = "Gemini LLM Active ($model)"
+                _apiStatus.value = "Neural planning active"
+                preferredModel = model
                 return@withContext Result.success(task)
             } catch (e: HttpException) {
                 val errorBody = e.response()?.errorBody()?.string()
                 Log.e(tag, "HttpException for model $model (${e.code()}): $errorBody")
+                // A 404 means the model was retired — never prefer it again.
+                if (e.code() == 404 && preferredModel == model) preferredModel = null
                 lastError = Exception("HTTP ${e.code()}: $errorBody", e)
             } catch (e: Exception) {
                 Log.e(tag, "Exception calling model $model: ${e.message}", e)

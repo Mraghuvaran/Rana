@@ -7,6 +7,8 @@ import com.example.mobilerun.ExecutionStatus
 import com.example.mobilerun.MobileActionExecutor
 import com.example.mobilerun.MobilerunExecutionEngine
 import com.example.mobilerun.StepState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -50,5 +52,35 @@ class MobilerunExecutionEngineTest {
         )
         assertNotNull(detail)
         assertTrue(detail.contains("WhatsApp") || detail.contains("Executed"))
+    }
+
+    @Test
+    fun `failed steps mark the run failed instead of reporting success`() = runBlocking {
+        val engine = MobilerunExecutionEngine(context = null)
+        val task = AgentTask(
+            id = "test-fail",
+            userRequest = "Open NoSuchAppXYZ",
+            goal = "Open NoSuchAppXYZ",
+            constraints = emptyList(),
+            confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
+            riskLevel = RiskLevel.SAFE,
+            plannedSteps = listOf("Opening NoSuchAppXYZ"),
+            targetApp = "NoSuchAppXYZ"
+        )
+
+        val handle = engine.start(task)
+        // The engine runs on Dispatchers.Default in real time, so poll with real
+        // delays (bounded) until it reaches a terminal state.
+        var status = engine.status(handle)
+        repeat(50) {
+            if (status == ExecutionStatus.RUNNING) {
+                delay(200)
+                status = engine.status(handle)
+            }
+        }
+        assertEquals(ExecutionStatus.FAILED, status)
+        val failedStep = engine.currentSteps.value.firstOrNull()
+        assertTrue(failedStep?.state == StepState.FAILED)
+        assertTrue(failedStep?.detail?.contains("NoSuchAppXYZ") == true)
     }
 }

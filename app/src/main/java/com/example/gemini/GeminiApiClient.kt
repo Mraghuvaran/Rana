@@ -1,5 +1,6 @@
 package com.example.gemini
 
+import android.util.Log
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
@@ -11,7 +12,14 @@ import java.util.concurrent.TimeUnit
 object GeminiApiClient {
     private const val BASE_URL = "https://generativelanguage.googleapis.com/"
 
-    private val loggingInterceptor = HttpLoggingInterceptor().apply {
+    // BASIC logs the request URL, which carries ?key=<api key>. Redact it so
+    // the key never lands in logcat (emulator logs are trivially readable).
+    private val loggingInterceptor = HttpLoggingInterceptor { message ->
+        Log.d(
+            "GeminiApi",
+            message.replace(Regex("([?&]key=)[^&\\s]+"), "$1***")
+        )
+    }.apply {
         level = HttpLoggingInterceptor.Level.BASIC
     }
 

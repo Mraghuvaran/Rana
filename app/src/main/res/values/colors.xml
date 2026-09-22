@@ -7,4 +7,9 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- Pulse Aurora — the app canvas. Used for the launch window so there is never a
+         white flash between the splash and the first Compose frame. -->
+    <color name="pulse_ink">#FF0E0E11</color>
+    <color name="pulse_ink_raised">#FF1C1830</color>
 </resources>

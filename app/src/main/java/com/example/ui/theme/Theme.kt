@@ -1,39 +1,35 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 
+/**
+ * Pulse Aurora theme entry point.
+ *
+ * Two climates only — the dark console and the daylight variant. Everything saturated
+ * lives in the aurora orb, so the theme itself stays almost monochrome.
+ */
 @Composable
 fun MyApplicationTheme(
-    themeType: PulseThemeType = PulseThemeType.WARM_MINIMAL,
+    themeType: PulseThemeType = PulseThemeType.AURORA,
     content: @Composable () -> Unit,
 ) {
-    val themeColors = when (themeType) {
-        PulseThemeType.WARM_MINIMAL -> WarmMinimalTheme
-        PulseThemeType.LIVEKIT_GLASS -> LiveKitGlassTheme
-        PulseThemeType.OBSIDIAN_STUDIO -> ObsidianTheme
-        PulseThemeType.CYBER_TERMINAL -> CyberTerminalTheme
-        PulseThemeType.NORDIC_PAPER -> NordicMinimalTheme
-        PulseThemeType.COSMIC_AURORA -> AuroraHorizonTheme
-    }
+    val themeColors = themeColorsFor(themeType)
+    val auroraColors = auroraColorsFor(themeType)
 
-    val fontFamily = when (themeType) {
-        PulseThemeType.CYBER_TERMINAL -> JetBrainsMonoFamily
-        else -> PlusJakartaSansFamily
-    }
-
-    val typography = createPulseTypography(fontFamily)
+    // Body copy is Jakarta Sans in both climates; the display face is always the
+    // platform serif and mono is reserved for telemetry.
+    val typography = createPulseTypography(PlusJakartaSansFamily)
 
     val colorScheme = if (themeColors.isDark) {
         darkColorScheme(
             primary = themeColors.primary,
-            onPrimary = themeColors.background,
+            onPrimary = Ink,
             secondary = themeColors.secondary,
-            onSecondary = themeColors.textPrimary,
+            onSecondary = Ink,
             tertiary = themeColors.accent,
             background = themeColors.background,
             onBackground = themeColors.textPrimary,
@@ -64,7 +60,8 @@ fun MyApplicationTheme(
 
     CompositionLocalProvider(
         LocalPulseTheme provides themeColors,
-        LocalPulseFontFamily provides fontFamily
+        LocalPulseFontFamily provides PlusJakartaSansFamily,
+        LocalAurora provides auroraColors
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

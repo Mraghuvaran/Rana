@@ -91,6 +91,18 @@ class MobilerunExecutionEngine(
                         )
                     }
 
+                    // A FAILED: prefix means the step genuinely did not happen.
+                    // Mark it failed and stop: reporting success here is a lie.
+                    if (stepDetail.startsWith(MobileActionExecutor.FAILURE_PREFIX)) {
+                        val reason = stepDetail.removePrefix(MobileActionExecutor.FAILURE_PREFIX)
+                        _currentSteps.value = _currentSteps.value.mapIndexed { idx, s ->
+                            if (idx == i) s.copy(state = StepState.FAILED, detail = reason) else s
+                        }
+                        _currentStatus.value = ExecutionStatus.FAILED
+                        _activeStepTitle.value = "Execution failed: $reason"
+                        return@launch
+                    }
+
                     // Mark completed with action detail
                     _currentSteps.value = _currentSteps.value.mapIndexed { idx, s ->
                         if (idx == i) s.copy(state = StepState.COMPLETED, detail = stepDetail) else s
@@ -124,5 +136,16 @@ class MobilerunExecutionEngine(
 
     override suspend fun resumeAfterConfirmation(handle: ExecutionHandle) {
         confirmationDeferred?.complete(true)
+    }
+
+    override fun reset() {
+        activeJob?.cancel()
+        activeJob = null
+        activeHandle = null
+        confirmationDeferred?.complete(false)
+        confirmationDeferred = null
+        _currentSteps.value = emptyList()
+        _currentStatus.value = ExecutionStatus.CREATED
+        _activeStepTitle.value = ""
     }
 }

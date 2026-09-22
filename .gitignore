@@ -16,3 +16,7 @@
 local.properties
 .env
 debug.keystore
+
+# Python bytecode from the E2E harness
+__pycache__/
+*.pyc

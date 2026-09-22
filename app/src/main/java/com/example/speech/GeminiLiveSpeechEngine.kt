@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -46,7 +47,7 @@ enum class GeminiVoice(val voiceName: String, val description: String, val gende
 
 /**
  * GeminiLiveSpeechEngine provides real-time voice processing powered by the
- * Gemini Multimodal Live API (gemini-2.5-flash-native-audio-preview-12-2025).
+ * Gemini Multimodal Live API (see GeminiMultimodalLiveClient.LIVE_MODEL).
  *
  * Implements low-latency, back-and-forth conversational interaction with:
  * - Direct bidirectional streaming over WebSocket
@@ -134,6 +135,23 @@ class GeminiLiveSpeechEngine(
         liveClient.onUserInterrupted = {
             Log.d(tag, "Gemini Multimodal Live barge-in detected. Halting playback.")
             _isSpeaking.value = false
+            // Hard cut the REST TTS path too so nothing overlaps the user.
+            hardCutMediaPlayer()
+        }
+    }
+
+    // Immediate hard cut of MediaPlayer playback, no fade or gain ramp.
+    private fun hardCutMediaPlayer() {
+        audioSimulationJob?.cancel()
+        _audioLevel.value = 0f
+        try {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.stop()
+            }
+            mediaPlayer?.release()
+            mediaPlayer = null
+        } catch (e: Exception) {
+            Log.e(tag, "Error hard-cutting media player on interruption", e)
         }
     }
 
@@ -213,6 +231,7 @@ class GeminiLiveSpeechEngine(
         liveClient.startLiveSession()
 
         recognitionDeferred = CompletableDeferred()
+        val deferred = recognitionDeferred!!
         startAudioWaveSimulation()
 
         if (speechRecognizer != null && SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -229,12 +248,30 @@ class GeminiLiveSpeechEngine(
             }
         }
 
+        // Resolve from either source so a silent platform recognizer cannot hang the turn.
+        // Ignore replayed values left over from earlier turns.
+        val baselineLive = liveClient.liveTranscript.value
+        val liveBridge = coroutineScope.launch {
+            liveClient.liveTranscript.collect { full ->
+                if (full.isNotBlank() && full != baselineLive && _isListening.value && deferred.isActive) {
+                    deferred.complete(full)
+                }
+            }
+        }
+
         val result = try {
-            recognitionDeferred?.await() ?: ""
+            // Bounded wait, never hang. Falls back to whatever partial exists.
+            withTimeoutOrNull(30_000L) { deferred.await() } ?: _partialTranscript.value
         } finally {
+            liveBridge.cancel()
             _isListening.value = false
             audioSimulationJob?.cancel()
             _audioLevel.value = 0f
+            // Release the mic loop so AudioRecord never stays hot after the turn.
+            liveClient.stopRecordingLoop()
+            if (deferred.isActive) {
+                deferred.complete(_partialTranscript.value)
+            }
         }
         result
     }
@@ -253,6 +290,8 @@ class GeminiLiveSpeechEngine(
             if (liveClient.connectionState.value == LiveConnectionState.STREAMING) {
                 liveClient.sendTextMessage(text)
                 playedWithGemini = true
+                // Hold speaking state until the streamed audio really drains.
+                awaitLivePlaybackCompletion()
             } else {
                 // Synthesize with Gemini Live Native Audio model
                 playedWithGemini = synthesizeAndPlayGeminiVoice(text, apiKey)
@@ -276,12 +315,28 @@ class GeminiLiveSpeechEngine(
         }
     }
 
+    // Wait for WebSocket playback to start then drain, bounded so speak() always returns.
+    private suspend fun awaitLivePlaybackCompletion() {
+        val startDeadline = System.currentTimeMillis() + 5000L
+        while (!liveClient.isModelSpeaking.value && System.currentTimeMillis() < startDeadline) {
+            delay(100)
+        }
+        if (!liveClient.isModelSpeaking.value) return
+        val endDeadline = System.currentTimeMillis() + 120_000L
+        while (liveClient.isModelSpeaking.value && System.currentTimeMillis() < endDeadline) {
+            delay(100)
+        }
+    }
+
     private suspend fun synthesizeAndPlayGeminiVoice(text: String, apiKey: String): Boolean = withContext(Dispatchers.IO) {
         val voiceName = _selectedVoice.value.voiceName
+        // Verified: the native-audio and *-live models reject `generateContent` outright
+        // (400 — bidiGenerateContent via WebSocket only) and the plain text models return
+        // no audio, so this REST path can only use the dedicated TTS models.
         val modelsToTry = listOf(
-            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-3.1-flash-tts-preview",
             "gemini-2.5-flash-preview-tts",
-            "gemini-3.5-flash"
+            "gemini-2.5-pro-preview-tts"
         )
 
         val request = GeminiRequest(

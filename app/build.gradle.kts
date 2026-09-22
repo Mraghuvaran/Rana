@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.jvm.toolchain.JavaLanguageVersion
 
 plugins {
   alias(libs.plugins.android.application)
@@ -56,7 +57,14 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Plain (non-Robolectric) unit tests call android.util.Log and other framework
+      // stubs. Without this they throw "Method d in android.util.Log not mocked".
+      isReturnDefaultValues = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -72,6 +80,17 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+// Robolectric 4.16 ships an android-all runtime for SDK 36 that is compiled for
+// Java 21, so the JVM that Gradle forks for unit tests must be 21 or the sandbox
+// fails to start ("Android SDK 36 requires Java 21"). This pins only the test
+// JVM — the app's own bytecode target stays Java 11 (see compileOptions above).
+// Gradle auto-detects JDK 21 from ~/.jdks or the standard install locations.
+tasks.withType<Test>().configureEach {
+  javaLauncher.set(
+    javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) }
+  )
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

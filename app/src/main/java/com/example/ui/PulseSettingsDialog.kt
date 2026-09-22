@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,30 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Assistant
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,13 +41,21 @@ import androidx.compose.ui.window.Dialog
 import com.example.BuildConfig
 import com.example.accessibility.PulseAccessibilityService
 import com.example.speech.GeminiVoice
-import com.example.ui.theme.LocalPulseFontFamily
-import com.example.ui.theme.LocalPulseTheme
+import com.example.ui.theme.LocalAurora
 import com.example.ui.theme.PulseThemeType
+import com.example.ui.theme.auroraDisplay
+import com.example.ui.theme.auroraLabel
 
+/**
+ * Settings.
+ *
+ * Everything here describes *capability*: what Pulse can hear, say, and touch. No
+ * engine, vendor or model identity is surfaced — the user should never have to know
+ * or care which model answered a turn.
+ */
 @Composable
 fun PulseSettingsDialog(
-    selectedTheme: PulseThemeType = PulseThemeType.WARM_MINIMAL,
+    selectedTheme: PulseThemeType = PulseThemeType.AURORA,
     onThemeChanged: (PulseThemeType) -> Unit = {},
     isStrictMode: Boolean,
     onStrictModeChanged: (Boolean) -> Unit,
@@ -73,36 +67,34 @@ fun PulseSettingsDialog(
     onContinuousDialogueChanged: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val theme = LocalPulseTheme.current
-    val fontFamily = LocalPulseFontFamily.current
+    val au = LocalAurora.current
+    val context = LocalContext.current
+    val isAccessibilityActive = PulseAccessibilityService.isAccessibilityEnabled(context)
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(theme.cornerRadius),
-            color = theme.surface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, theme.border),
+            shape = RoundedCornerShape(22.dp),
+            color = au.surface,
+            border = BorderStroke(1.dp, au.border),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("pulse_settings_dialog")
         ) {
             Column(
                 modifier = Modifier
-                    .padding(22.dp)
+                    .heightIn(max = 640.dp)
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                // Dialog Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Pulse Settings",
-                        fontFamily = fontFamily,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = theme.textPrimary
-                    )
+                    Column {
+                        Text(text = "Settings", style = auroraDisplay(24), color = au.textPrimary)
+                        Text(text = "PULSE", style = auroraLabel(9), color = au.textMuted)
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("settings_close_button")
@@ -110,181 +102,53 @@ fun PulseSettingsDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = theme.textSecondary
+                            tint = au.textSecondary
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
 
-                // 1. Set as Default Assistant Section
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Assistant,
-                        contentDescription = null,
-                        tint = theme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "DEFAULT ASSISTANT",
-                        fontFamily = fontFamily,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.primary,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.surfaceCard)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isDefaultAssistant) "Default Assistant Active" else "Not Set as Default",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isDefaultAssistant) theme.success else theme.textPrimary
-                            )
-                            Text(
-                                text = if (isDefaultAssistant)
-                                    "Hold power button or corner swipe to summon Pulse"
-                                else
-                                    "Make Pulse your primary Android device assistant",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.textMuted
-                            )
-                        }
-
-                        if (!isDefaultAssistant) {
-                            Button(
-                                onClick = onSetDefaultAssistant,
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = theme.primary,
-                                    contentColor = if (theme.isDark) Color.Black else Color.White
-                                ),
-                                modifier = Modifier.testTag("dialog_set_default_assistant_btn")
+                // ── Voice ────────────────────────────────────────────────────────
+                SectionLabel("VOICE")
+                SettingsCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        GeminiVoice.entries.forEachIndexed { i, voice ->
+                            val isSelected = selectedVoice == voice
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) au.raised else Color.Transparent)
+                                    .clickable { onVoiceSelected(voice) }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Set Default", fontFamily = fontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = theme.success,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "ACTIVE",
-                                    fontFamily = fontFamily,
-                                    color = theme.success,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
+                                    text = (i + 1).toString().padStart(2, '0'),
+                                    style = auroraLabel(9),
+                                    color = if (isSelected) au.caution else au.textMuted
                                 )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                // 2. Gemini Live Neural Voice
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = theme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "GEMINI LIVE NEURAL VOICE",
-                        fontFamily = fontFamily,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.primary,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.surfaceCard)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    GeminiVoice.entries.forEach { voice ->
-                        val isSelected = selectedVoice == voice
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) theme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                                .clickable { onVoiceSelected(voice) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(
-                                    selected = isSelected,
-                                    onClick = { onVoiceSelected(voice) },
-                                    colors = RadioButtonDefaults.colors(
-                                        selectedColor = theme.primary,
-                                        unselectedColor = theme.textSecondary
-                                    )
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column {
-                                    Text(
-                                        text = "${voice.voiceName} (${voice.gender})",
-                                        fontFamily = fontFamily,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) theme.primary else theme.textPrimary
-                                    )
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = voice.description,
-                                        fontFamily = fontFamily,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = theme.textMuted
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSelected) au.textPrimary else au.textSecondary
                                     )
-                                }
-                            }
-                            if (isSelected) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(theme.primary.copy(alpha = 0.2f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
                                     Text(
-                                        text = "ACTIVE",
-                                        fontFamily = fontFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = theme.primary
+                                        text = voice.gender,
+                                        style = auroraLabel(9),
+                                        color = au.textMuted
+                                    )
+                                }
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(au.caution)
                                     )
                                 }
                             }
@@ -292,239 +156,275 @@ fun PulseSettingsDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(Modifier.height(18.dp))
 
-                // 3. Hands-Free Talk Back & Forth (Continuous Dialogue)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.surfaceCard)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                // ── Conversation ─────────────────────────────────────────────────
+                SectionLabel("CONVERSATION")
+                SettingsCard {
                     Row(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.RecordVoiceOver,
-                            contentDescription = null,
-                            tint = theme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Talk Back & Forth Loop",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = theme.textPrimary,
-                                fontWeight = FontWeight.SemiBold
+                                text = "Hands-free loop",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = au.textPrimary
                             )
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Auto-listen after Gemini finishes speaking",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.textMuted
+                                text = "Keep listening after Pulse finishes speaking, so you can just carry on talking.",
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = au.textMuted
                             )
                         }
-                    }
-
-                    Switch(
-                        checked = continuousDialogue,
-                        onCheckedChange = onContinuousDialogueChanged,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = if (theme.isDark) Color.Black else Color.White,
-                            checkedTrackColor = theme.primary,
-                            uncheckedTrackColor = theme.border
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = continuousDialogue,
+                            onCheckedChange = onContinuousDialogueChanged,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = au.caution,
+                                uncheckedTrackColor = au.border
+                            )
                         )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                // ── Device access ────────────────────────────────────────────────
+                SectionLabel("DEVICE ACCESS")
+                SettingsCard {
+                    StatusRow(
+                        title = if (isDefaultAssistant) "Default assistant" else "Not the default assistant",
+                        detail = if (isDefaultAssistant)
+                            "Hold your power button to summon Pulse."
+                        else
+                            "Make Pulse the assistant your power button opens.",
+                        ok = isDefaultAssistant,
+                        actionLabel = "Set default",
+                        onAction = onSetDefaultAssistant,
+                        actionTag = "dialog_set_default_assistant_btn"
+                    )
+                    Hairline()
+                    StatusRow(
+                        title = if (isAccessibilityActive) "Screen control granted" else "Screen control off",
+                        detail = if (isAccessibilityActive)
+                            "Pulse can read the screen and tap and type in your apps."
+                        else
+                            "Required for Pulse to tap and type in your apps.",
+                        ok = isAccessibilityActive,
+                        actionLabel = "Enable",
+                        onAction = { PulseAccessibilityService.openAccessibilitySettings(context) },
+                        actionTag = "settings_enable_accessibility_btn"
                     )
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(Modifier.height(18.dp))
 
-                // 4. AI Engine & LLM Status (Gemini 3.1 Flash-Lite)
-                Text(
-                    text = "AI ENGINE & LLM",
-                    fontFamily = fontFamily,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.primary,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+                // ── Engine ───────────────────────────────────────────────────────
+                SectionLabel("ENGINE")
+                val hasApiKey = !BuildConfig.GEMINI_API_KEY.isNullOrBlank() &&
+                        BuildConfig.GEMINI_API_KEY != "MY_GEMINI_API_KEY"
+                SettingsCard {
+                    StatusRow(
+                        title = if (hasApiKey) "Neural engine ready" else "Offline engine",
+                        detail = if (hasApiKey)
+                            "Live voice, on-device planning and spoken replies are available."
+                        else
+                            "Add your API key in Secrets to unlock live voice and planning.",
+                        ok = hasApiKey,
+                        actionLabel = null,
+                        onAction = {},
+                        actionTag = null
+                    )
+                }
 
-                val hasApiKey = !BuildConfig.GEMINI_API_KEY.isNullOrBlank() && BuildConfig.GEMINI_API_KEY != "MY_GEMINI_API_KEY"
+                Spacer(Modifier.height(18.dp))
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.surfaceCard)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (hasApiKey) theme.success.copy(alpha = 0.15f) else theme.warning.copy(alpha = 0.15f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = if (hasApiKey) theme.success else theme.warning,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(12.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (hasApiKey) "Gemini 3.1 Flash-Lite Active" else "Local Cognitive Engine",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (hasApiKey) theme.success else theme.warning
-                            )
-                            Text(
-                                text = if (hasApiKey)
-                                    "Fastest low-latency reasoning + streaming Neural Live Audio"
-                                else
-                                    "Add GEMINI_API_KEY in Secrets for live neural voice & planning",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.textMuted
-                            )
-                        }
+                // ── Firewall ─────────────────────────────────────────────────────
+                SectionLabel("ACTION FIREWALL")
+                SettingsCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        PolicyRadioRow(
+                            title = "Smart firewall",
+                            description = "Runs safe actions on its own. Stops and asks before messaging, calendar changes and purchases.",
+                            selected = !isStrictMode,
+                            onSelect = { onStrictModeChanged(false) }
+                        )
+                        PolicyRadioRow(
+                            title = "Strict",
+                            description = "Ask before every single step, whatever it does.",
+                            selected = isStrictMode,
+                            onSelect = { onStrictModeChanged(true) }
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(Modifier.height(18.dp))
 
-                // 5. Accessibility Automation (Mobilerun Engine)
-                val context = LocalContext.current
-                val isAccessibilityActive = PulseAccessibilityService.isAccessibilityEnabled(context)
-
-                Text(
-                    text = "ACCESSIBILITY AUTOMATION",
-                    fontFamily = fontFamily,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.primary,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.surfaceCard)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isAccessibilityActive) "Accessibility Service Active" else "Accessibility Inactive",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isAccessibilityActive) theme.success else theme.warning
-                            )
-                            Text(
-                                text = if (isAccessibilityActive)
-                                    "Inspects UI tree & dispatches native taps directly"
-                                else
-                                    "Grant permission to allow Pulse to tap & type in apps",
-                                fontFamily = fontFamily,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = theme.textMuted
-                            )
-                        }
-
-                        if (!isAccessibilityActive) {
-                            Button(
-                                onClick = { PulseAccessibilityService.openAccessibilitySettings(context) },
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = theme.primary,
-                                    contentColor = if (theme.isDark) Color.Black else Color.White
-                                ),
-                                modifier = Modifier.testTag("settings_enable_accessibility_btn")
+                // ── Appearance ───────────────────────────────────────────────────
+                SectionLabel("APPEARANCE")
+                SettingsCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        PulseThemeType.entries.forEach { themeType ->
+                            val isSelected = selectedTheme == themeType
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) au.raised else Color.Transparent)
+                                    .clickable { onThemeChanged(themeType) }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Enable", fontFamily = fontFamily, fontWeight = FontWeight.Bold)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = themeType.displayName,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSelected) au.textPrimary else au.textSecondary
+                                    )
+                                    Text(
+                                        text = themeType.tagline,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = au.textMuted
+                                    )
+                                }
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(au.caution)
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(Modifier.height(22.dp))
 
-                // 6. Action Firewall Policy Mode
-                Text(
-                    text = "ACTION FIREWALL POLICY",
-                    fontFamily = fontFamily,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = theme.primary,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(theme.surfaceCard)
-                        .border(1.dp, theme.border, RoundedCornerShape(12.dp))
-                        .padding(8.dp)
-                ) {
-                    PolicyRadioRow(
-                        title = "Smart Firewall (Recommended)",
-                        description = "Autonomous for safe actions. Prompts for messaging, calendar, and purchases.",
-                        selected = !isStrictMode,
-                        onSelect = { onStrictModeChanged(false) }
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    PolicyRadioRow(
-                        title = "Strict Mode",
-                        description = "Always request explicit approval before running any automation step.",
-                        selected = isStrictMode,
-                        onSelect = { onStrictModeChanged(true) }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(au.raised)
+                        .border(1.dp, au.border, RoundedCornerShape(14.dp))
+                        .clickable { onDismiss() }
                         .testTag("settings_done_btn"),
-                    shape = RoundedCornerShape(theme.cornerRadius / 2),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = theme.primary,
-                        contentColor = if (theme.isDark) Color.Black else Color.White
-                    )
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("Done", fontFamily = fontFamily, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Done",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = au.textPrimary
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    val au = LocalAurora.current
+    Text(text = text, style = auroraLabel(9), color = au.textMuted)
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    val au = LocalAurora.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(au.canvas)
+            .border(1.dp, au.hairline, RoundedCornerShape(14.dp))
+            .padding(6.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun Hairline() {
+    val au = LocalAurora.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .height(1.dp)
+            .background(au.hairline)
+    )
+}
+
+/** A row that reports a capability and offers the one action that changes it. */
+@Composable
+private fun StatusRow(
+    title: String,
+    detail: String,
+    ok: Boolean,
+    actionLabel: String?,
+    onAction: () -> Unit,
+    actionTag: String?
+) {
+    val au = LocalAurora.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(if (ok) au.safe else au.caution)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = au.textPrimary
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = detail,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = au.textMuted
+            )
+        }
+        if (actionLabel != null && !ok) {
+            Spacer(Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(au.raised)
+                    .border(1.dp, au.border, RoundedCornerShape(10.dp))
+                    .clickable { onAction() }
+                    .then(if (actionTag != null) Modifier.testTag(actionTag) else Modifier)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = au.textPrimary
+                )
             }
         }
     }
@@ -537,42 +437,47 @@ private fun PolicyRadioRow(
     selected: Boolean,
     onSelect: () -> Unit
 ) {
-    val theme = LocalPulseTheme.current
-    val fontFamily = LocalPulseFontFamily.current
-
+    val au = LocalAurora.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) au.raised else Color.Transparent)
             .clickable(onClick = onSelect)
-            .padding(8.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(
-            selected = selected,
-            onClick = onSelect,
-            colors = RadioButtonDefaults.colors(
-                selectedColor = theme.primary,
-                unselectedColor = theme.textSecondary
-            )
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Column {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .border(1.5.dp, if (selected) au.caution else au.border, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(au.caution)
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.bodyMedium,
-                color = theme.textPrimary,
-                fontWeight = FontWeight.SemiBold
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) au.textPrimary else au.textSecondary
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = description,
-                fontFamily = fontFamily,
-                style = MaterialTheme.typography.bodySmall,
-                color = theme.textMuted,
-                lineHeight = 16.sp
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = au.textMuted
             )
         }
     }
 }
-

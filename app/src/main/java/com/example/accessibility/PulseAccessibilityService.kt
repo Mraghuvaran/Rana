@@ -125,9 +125,38 @@ class PulseAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Finds nodes whose visible text or content description contains [text].
+     *
+     * The framework's [AccessibilityNodeInfo.findAccessibilityNodeInfosByText]
+     * is deliberately *not* the primary source: it matches View-based apps
+     * (Settings, Calendar) but returns nothing at all for Compose text, while
+     * the manual walk sees both. Matching must agree with what [getVisibleElements]
+     * reports, otherwise a label that is visibly on screen answers "not on screen"
+     * — which is exactly how `Tap <label>` silently degraded inside Compose apps.
+     * The framework pass is kept only as a fallback for nodes the walk skips.
+     */
     fun findNodesByText(text: String): List<AccessibilityNodeInfo> {
         val root = rootInActiveWindow ?: return emptyList()
+        if (text.isBlank()) return emptyList()
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        collectByText(root, text, matches)
+        if (matches.isNotEmpty()) return matches
         return root.findAccessibilityNodeInfosByText(text)
+    }
+
+    private fun collectByText(
+        node: AccessibilityNodeInfo?,
+        needle: String,
+        out: MutableList<AccessibilityNodeInfo>,
+    ) {
+        if (node == null) return
+        val haystack = buildString {
+            node.text?.toString()?.let { append(it).append('\n') }
+            node.contentDescription?.toString()?.let { append(it).append('\n') }
+        }
+        if (haystack.contains(needle, ignoreCase = true)) out.add(node)
+        for (i in 0 until node.childCount) collectByText(node.getChild(i), needle, out)
     }
 
     fun findNodesByViewId(viewId: String): List<AccessibilityNodeInfo> {
@@ -226,6 +255,63 @@ class PulseAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+    }
+
+    /**
+     * Finds the text field the user would expect us to type into.
+     *
+     * Looking the field up by the literal strings "Search"/"Type"/"Message" does not
+     * work: an empty search box has no text and no content description, so it never
+     * appeared in [getVisibleElements] and could not be matched. This walks the tree
+     * for an actual editable node instead, preferring one that already has focus.
+     */
+    fun findEditableNode(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        collectEditable(root, candidates)
+        return candidates.firstOrNull { it.isFocused } ?: candidates.firstOrNull()
+    }
+
+    private fun collectEditable(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null) return
+        val isEditable = node.isEditable ||
+            node.className?.toString()?.contains("EditText", ignoreCase = true) == true
+        if (isEditable && node.isEnabled && node.isVisibleToUser) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            collectEditable(node.getChild(i), out)
+        }
+    }
+
+    /**
+     * Waits briefly for a text field to appear.
+     *
+     * Revealing a collapsed search bar is not just a tap: the tap often *navigates*
+     * (Settings' bar opens a whole `SearchActivity`), so the EditText lands a beat
+     * later. A single fixed sleep either wastes time or gives up too early — this
+     * polls. Must be called off the main thread.
+     */
+    fun awaitEditableNode(timeoutMs: Long = 1_500L): AccessibilityNodeInfo? {
+        findEditableNode()?.let { return it }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(150)
+            findEditableNode()?.let { return it }
+        }
+        return null
+    }
+
+    /** Focuses the field before writing, otherwise ACTION_SET_TEXT is a no-op. */
+    fun focusAndInputText(node: AccessibilityNodeInfo, text: String): Boolean {
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        return inputText(node, text)
+    }
+
+    /** Submits the field (the keyboard's "search"/"go" key). API 30+ only. */
+    fun submitText(node: AccessibilityNodeInfo): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return false
+        return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
     }
 
     fun clickByText(text: String): Boolean {

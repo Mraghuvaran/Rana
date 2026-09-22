@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+      Android 12+ splash screen. The system composites this before the app process is
+      even warm, so it is the real "launch icon" the user sees: the orb on the app
+      canvas, with no icon-background plate behind it.
+    -->
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/pulse_ink</item>
+        <item name="android:windowSplashScreenBackground">@color/pulse_ink</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

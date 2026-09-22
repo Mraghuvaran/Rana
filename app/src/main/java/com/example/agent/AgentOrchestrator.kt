@@ -1,5 +1,6 @@
 package com.example.agent
 
+import android.content.Context
 import com.example.mobilerun.ExecutionHandle
 import com.example.mobilerun.ExecutionStatus
 import com.example.mobilerun.MobileExecutionEngine
@@ -35,6 +36,7 @@ class AgentOrchestrator(
     val executionEngine: MobileExecutionEngine,
     val taskPlanner: TaskPlanner = TaskPlanner(),
     val firewall: ActionFirewall = ActionFirewall(),
+    private val appContext: Context? = null,
     private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Main)
 ) {
     private val _state = MutableStateFlow(PulseState.IDLE)
@@ -54,6 +56,16 @@ class AgentOrchestrator(
 
     private var activeExecutionHandle: ExecutionHandle? = null
     private var orchestratorJob: Job? = null
+
+    /**
+     * Tasks the user has already authorised at the firewall gate.
+     *
+     * The plan usually contains its own `FIREWALL CHECK` step, which pauses the run a
+     * second time. Asking for the same permission twice turns a deliberate act of
+     * consent into a reflexive double-tap, so an authorisation is remembered for the
+     * life of exactly one task and cleared when the next turn begins.
+     */
+    private val authorizedTaskIds = mutableSetOf<String>()
 
     fun toggleContinuousDialogue() {
         _continuousDialogue.value = !_continuousDialogue.value
@@ -94,23 +106,50 @@ class AgentOrchestrator(
         val trimmed = userText.trim()
         val lower = trimmed.lowercase()
 
-        // Check if user is speaking a voice confirmation while confirmation is pending
+        // Check if user is speaking a voice confirmation while confirmation is pending.
+        //
+        // Refusal is checked FIRST and with word boundaries, deliberately. Matching
+        // substrings in declaration order used to mean "no, don't send it" contained
+        // "send" and therefore *authorized* the send — the one outcome a firewall
+        // must never produce.
         if (_state.value == PulseState.CONFIRMATION_REQUIRED) {
-            if (lower.contains("yes") || lower.contains("confirm") || lower.contains("send") || lower.contains("proceed") || lower.contains("buy")) {
-                confirmAction()
-                return
-            } else if (lower.contains("no") || lower.contains("cancel") || lower.contains("stop") || lower.contains("don't")) {
+            if (REFUSAL.containsMatchIn(lower)) {
                 cancelAction()
+                return
+            }
+            if (AUTHORIZATION.containsMatchIn(lower)) {
+                confirmAction()
                 return
             }
         }
 
+        // A new turn supersedes whatever was running: stop it and clear its plan,
+        // otherwise two runs interleave and the timeline reports the wrong task.
+        abandonActiveExecution()
+        authorizedTaskIds.clear()
+
         _state.value = PulseState.THINKING
-        _statusMessage.value = "Planning with Gemini…"
+        _statusMessage.value = "Working out how to do that…"
 
         // 1. UNDERSTAND & PLAN (Calling real Gemini API if configured, with resilient fallbacks)
-        val task = taskPlanner.planAsync(userPrompt = userText)
+        val deviceContext = appContext?.let { DeviceStateReader.read(it) }
+        val task = taskPlanner.planAsync(userPrompt = userText, deviceContext = deviceContext)
         _currentTask.value = task
+
+        // 1b. READ-BACK: a question about the device is answered from sensors,
+        // never executed and never firewalled. Reading has no side effects.
+        if (task.isReadBack) {
+            val ctx = appContext
+            val answer = if (ctx != null) {
+                DeviceStateReader.compose(task.readBackFacts, ctx)
+            } else {
+                "I can't read the device state right now."
+            }
+            _state.value = PulseState.SUCCESS
+            _statusMessage.value = answer
+            speechEngine.speak(answer)
+            return
+        }
 
         // 2. SAFETY CHECK (Action Firewall)
         val firewallEval = firewall.evaluate(task)
@@ -145,8 +184,8 @@ class AgentOrchestrator(
 
     fun confirmAction() {
         val task = _currentTask.value ?: return
-        task.userPreAuthorized = true
         _confirmationPrompt.value = null
+        authorizedTaskIds.add(task.id)
         coroutineScope.launch {
             // If already started and paused at firewall step, resume
             val handle = activeExecutionHandle
@@ -163,6 +202,12 @@ class AgentOrchestrator(
 
     fun cancelAction() {
         val handle = activeExecutionHandle
+        // The planning job must die with the refusal. Without this, a turn the user
+        // just cancelled kept running in the background: it would finish calling the
+        // planner, raise its own confirmation, and could act tens of seconds after
+        // the user had already said no.
+        orchestratorJob?.cancel()
+        orchestratorJob = null
         coroutineScope.launch {
             if (handle != null) {
                 executionEngine.cancel(handle)
@@ -192,6 +237,12 @@ class AgentOrchestrator(
             val status = executionEngine.currentStatus.value
             when (status) {
                 ExecutionStatus.PAUSED -> {
+                    if (task.id in authorizedTaskIds) {
+                        // Authorised at the gate already — this is the plan's own
+                        // FIREWALL CHECK step echoing the same permission back.
+                        executionEngine.resumeAfterConfirmation(activeExecutionHandle ?: return)
+                        continue
+                    }
                     _state.value = PulseState.CONFIRMATION_REQUIRED
                     _statusMessage.value = "Confirmation Required"
                     _confirmationPrompt.value = ConfirmationPrompt(
@@ -207,15 +258,14 @@ class AgentOrchestrator(
                     isFinished = true
                     _state.value = PulseState.SUCCESS
                     _statusMessage.value = "Done"
-                    val narration = when {
-                        !task.resultSummary.isNullOrBlank() -> task.resultSummary
-                        task.targetApp == "WhatsApp" -> "Done. Rahul has been notified."
-                        task.targetApp == "Google Maps" -> "Navigation started. Safe travels."
-                        task.targetApp == "Spotify" -> "Playing your workout mix on Spotify."
-                        task.targetApp == "Flight Search" -> "I found 3 options. The cheapest is IndiGo at ₹4,850."
-                        task.targetApp == "System Settings" -> "Bluetooth is on and connected."
-                        task.targetApp == "Shopping" -> "Order placed successfully."
-                        else -> "Done. ${task.goal} completed."
+                    // Only speak what we know: the planner's own summary, if it gave
+                    // one, otherwise a plain acknowledgement. The old per-app lines
+                    // ("Order placed successfully", "Rahul has been notified")
+                    // asserted outcomes nobody had verified.
+                    val narration = if (!task.resultSummary.isNullOrBlank()) {
+                        task.resultSummary
+                    } else {
+                        "Done."
                     }
                     speechEngine.speak(narration)
                     if (_continuousDialogue.value) {
@@ -226,8 +276,14 @@ class AgentOrchestrator(
                 ExecutionStatus.FAILED -> {
                     isFinished = true
                     _state.value = PulseState.ERROR
-                    _statusMessage.value = "Execution failed"
-                    speechEngine.speak("Could not complete task on device. Please try again.")
+                    // The engine records the real reason in activeStepTitle
+                    // ("Execution failed: <reason>"). Surface it instead of a
+                    // generic message so the user knows what actually happened.
+                    val reason = executionEngine.activeStepTitle.value
+                        .takeIf { it.startsWith("Execution failed") }
+                        ?: "Execution failed"
+                    _statusMessage.value = reason
+                    speechEngine.speak("Sorry. $reason.")
                 }
                 ExecutionStatus.CANCELLED -> {
                     isFinished = true
@@ -243,15 +299,50 @@ class AgentOrchestrator(
 
     fun stopCurrentTask() {
         val handle = activeExecutionHandle
+        orchestratorJob?.cancel()
+        orchestratorJob = null
         coroutineScope.launch {
             if (handle != null) {
                 executionEngine.cancel(handle)
             }
+            executionEngine.reset()
             speechEngine.stopSpeaking()
             speechEngine.stopListening()
             _state.value = PulseState.IDLE
             _statusMessage.value = "Ready"
             _confirmationPrompt.value = null
         }
+    }
+
+    /**
+     * Stops a run that is still going and empties its plan, so the next turn starts
+     * from a clean slate. Silently — the user asked for something new, they did not
+     * ask to be told the previous thing was abandoned.
+     */
+    private suspend fun abandonActiveExecution() {
+        val handle = activeExecutionHandle
+        if (handle != null) {
+            val status = executionEngine.currentStatus.value
+            if (status == ExecutionStatus.RUNNING || status == ExecutionStatus.PAUSED) {
+                executionEngine.cancel(handle)
+            }
+        }
+        activeExecutionHandle = null
+        _confirmationPrompt.value = null
+        executionEngine.reset()
+    }
+
+    private companion object {
+        /** "no", "don't", "cancel", "stop" — anything that must beat an authorization. */
+        val REFUSAL = Regex(
+            "\\b(no|nope|nah|cancel|stop|abort|wait|hold on|don['’]?t|do not|dont|never mind|nevermind|wrong one)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** Whole words only: "Send Sarah…" is not an answer to "do you confirm?". */
+        val AUTHORIZATION = Regex(
+            "\\b(yes|yeah|yep|yup|confirm|confirmed|okay|ok|proceed|approve|authorized|authorize|send|go ahead|do it|buy it|buy)\\b",
+            RegexOption.IGNORE_CASE
+        )
     }
 }

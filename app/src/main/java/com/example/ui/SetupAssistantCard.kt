@@ -17,21 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,15 +35,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianCard
-import com.example.ui.theme.PulseAmber
-import com.example.ui.theme.PulseCyan
-import com.example.ui.theme.PulseEmerald
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.LocalAurora
+import com.example.ui.theme.auroraLabel
 
+/**
+ * The access rail.
+ *
+ * Pulse cannot do anything useful until it is the default assistant and can see the
+ * screen, so this is deliberately the second thing on the page after the orb. It
+ * collapses itself out of the way once both grants are in place — a permission nag
+ * that persists after it has been satisfied is just noise.
+ */
 @Composable
 fun SetupAssistantCard(
     isDefaultAssistant: Boolean,
@@ -62,15 +55,24 @@ fun SetupAssistantCard(
     onOpenAccessibilitySettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var isExpanded by remember { mutableStateOf(!isDefaultAssistant || !isAccessibilityActive) }
+    val au = LocalAurora.current
+    val allGranted = isDefaultAssistant && isAccessibilityActive
+    var isExpanded by remember { mutableStateOf(!allGranted) }
+
+    // Fold itself away the moment both grants land — a nag that outlives its own
+    // reason for existing is noise, and the state only changes after a round trip
+    // through system Settings.
+    LaunchedEffect(allGranted) {
+        if (allGranted) isExpanded = false
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(ObsidianCard.copy(alpha = 0.9f))
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
-            .padding(16.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(au.surface)
+            .border(1.dp, au.border, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 13.dp)
             .testTag("setup_assistant_card")
     ) {
         Row(
@@ -80,190 +82,165 @@ fun SetupAssistantCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (isDefaultAssistant) PulseEmerald.copy(alpha = 0.15f) else PulseCyan.copy(alpha = 0.15f))
-            ) {
-                Icon(
-                    imageVector = if (isDefaultAssistant) Icons.Default.CheckCircle else Icons.Default.PowerSettingsNew,
-                    contentDescription = null,
-                    tint = if (isDefaultAssistant) PulseEmerald else PulseCyan,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
+                    .background(if (allGranted) au.safe else au.caution)
+            )
+            Spacer(Modifier.width(11.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isDefaultAssistant) "Pulse is your Default Assistant" else "Make Pulse your Default Assistant",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold
+                    text = if (allGranted) "Ready to use" else "Finish setup",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = au.textPrimary
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (isDefaultAssistant) "Long-press power button / assist gesture enabled" else "Enable long-press power button invocation",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isDefaultAssistant) PulseEmerald else TextSecondary
+                    text = if (allGranted)
+                        "Pulse is your assistant and can control the screen."
+                    else
+                        "${
+                            listOfNotNull(
+                                if (!isDefaultAssistant) "assistant" else null,
+                                if (!isAccessibilityActive) "screen control" else null
+                            ).joinToString(" and ")
+                        } still needed.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = au.textMuted
                 )
             }
 
             Icon(
                 imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = "Toggle Details",
-                tint = TextSecondary,
-                modifier = Modifier.size(22.dp)
+                contentDescription = if (isExpanded) "Collapse" else "Expand",
+                tint = au.textMuted,
+                modifier = Modifier.size(20.dp)
             )
         }
 
         AnimatedVisibility(visible = isExpanded) {
-            Column(modifier = Modifier.padding(top = 16.dp)) {
-                // Device-specific guidelines
-                Text(
-                    text = "HARDWARE POWER-BUTTON ACTIVATION",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PulseCyan,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
+            Column(modifier = Modifier.padding(top = 14.dp)) {
+                RailRow(
+                    title = if (isDefaultAssistant) "Default assistant" else "Make Pulse your assistant",
+                    detail = if (isDefaultAssistant)
+                        "Hold your power button to summon Pulse."
+                    else
+                        "Your power button should open Pulse, not the stock assistant.",
+                    ok = isDefaultAssistant,
+                    actionLabel = if (isDefaultAssistant) null else "Set default",
+                    onAction = onSetDefaultAssistant,
+                    actionTag = "set_default_assistant_button"
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
 
-                GuideRow(
-                    device = "Google Pixel",
-                    instruction = "Settings > System > Gestures > Press & hold power button > Digital assistant"
-                )
-                GuideRow(
-                    device = "Samsung Galaxy",
-                    instruction = "Settings > Advanced features > Side button > Press and hold > Digital Assistant"
-                )
-                GuideRow(
-                    device = "Standard Android",
-                    instruction = "Settings > Apps > Default apps > Digital assistant app > Pulse"
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (!isDefaultAssistant) {
-                        Button(
-                            onClick = onSetDefaultAssistant,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("set_default_assistant_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PulseCyan,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Set as Default", fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .testTag("open_system_settings_button"),
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, ObsidianBorder)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open Settings", color = TextSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Accessibility Automation Section
-                Text(
-                    text = "ACCESSIBILITY AUTOMATION (MOBILERUN)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = PulseCyan,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
+                RailRow(
+                    title = if (isAccessibilityActive) "Screen control granted" else "Allow screen control",
+                    detail = if (isAccessibilityActive)
+                        "Pulse can read the screen and tap and type in your apps."
+                    else
+                        "Without this Pulse can only talk — it cannot act.",
+                    ok = isAccessibilityActive,
+                    actionLabel = if (isAccessibilityActive) null else "Enable",
+                    onAction = onOpenAccessibilitySettings ?: {},
+                    actionTag = "enable_accessibility_button"
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ObsidianCard)
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(au.raised)
+                        .border(1.dp, au.border, RoundedCornerShape(10.dp))
+                        .clickable { onOpenSettings() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("open_system_settings_button")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(if (isAccessibilityActive) PulseEmerald.copy(alpha = 0.15f) else PulseAmber.copy(alpha = 0.15f))
-                        ) {
-                            Icon(
-                                imageVector = if (isAccessibilityActive) Icons.Default.CheckCircle else Icons.Default.TouchApp,
-                                contentDescription = null,
-                                tint = if (isAccessibilityActive) PulseEmerald else PulseAmber,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        Column {
-                            Text(
-                                text = if (isAccessibilityActive) "Accessibility Active" else "Native Touch Automation",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isAccessibilityActive) PulseEmerald else TextPrimary
-                            )
-                            Text(
-                                text = if (isAccessibilityActive)
-                                    "Inspects UI hierarchy & clicks views"
-                                else
-                                    "Enable to allow Pulse to tap & type in apps",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
-                            )
-                        }
-                    }
-
-                    if (!isAccessibilityActive && onOpenAccessibilitySettings != null) {
-                        Button(
-                            onClick = onOpenAccessibilitySettings,
-                            modifier = Modifier
-                                .height(36.dp)
-                                .testTag("enable_accessibility_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PulseCyan,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("Enable", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
+                    Text(
+                        text = "Open system settings",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = au.textSecondary
+                    )
                 }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = "HOW TO SET IT PER DEVICE",
+                    style = auroraLabel(9),
+                    color = au.textMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                GuideRow("Google Pixel", "Settings › System › Gestures › Press & hold power button › Digital assistant")
+                GuideRow("Samsung Galaxy", "Settings › Advanced features › Side button › Press and hold › Digital assistant")
+                GuideRow("Other Android", "Settings › Apps › Default apps › Digital assistant app › Pulse")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RailRow(
+    title: String,
+    detail: String,
+    ok: Boolean,
+    actionLabel: String?,
+    onAction: () -> Unit,
+    actionTag: String
+) {
+    val au = LocalAurora.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(au.canvas)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (ok) au.safe else au.caution)
+        )
+        Spacer(Modifier.width(11.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = au.textPrimary
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = detail,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = au.textMuted
+            )
+        }
+        if (actionLabel != null) {
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(au.raised)
+                    .border(1.dp, au.border, RoundedCornerShape(10.dp))
+                    .clickable { onAction() }
+                    .testTag(actionTag)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = au.textPrimary
+                )
             }
         }
     }
@@ -271,6 +248,7 @@ fun SetupAssistantCard(
 
 @Composable
 private fun GuideRow(device: String, instruction: String) {
+    val au = LocalAurora.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -282,20 +260,21 @@ private fun GuideRow(device: String, instruction: String) {
                 .padding(top = 6.dp)
                 .size(4.dp)
                 .clip(CircleShape)
-                .background(PulseCyan)
+                .background(au.border)
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(Modifier.width(9.dp))
         Column {
             Text(
                 text = device,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextPrimary,
-                fontWeight = FontWeight.SemiBold
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = au.textSecondary
             )
             Text(
                 text = instruction,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = au.textMuted
             )
         }
     }

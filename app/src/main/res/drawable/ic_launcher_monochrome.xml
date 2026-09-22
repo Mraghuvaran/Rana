@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Themed-icon layer (Android 13+).
+
+  A single-colour silhouette, because the system tints this layer with a colour derived
+  from the wallpaper — shipping the full-colour foreground here, as the old icon did,
+  produces a muddy tinted smear. The mark is the orb plus its orbit: the two shapes
+  together stay recognisable at launcher size even in flat monochrome.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Orb -->
+    <path
+        android:pathData="M54,54m-19,0a19,19 0 1,0 38,0a19,19 0 1,0 -38,0"
+        android:fillColor="#FFFFFFFF" />
+
+    <!-- Orbit ring -->
+    <path
+        android:pathData="M54,54m-29.5,0a29.5,29.5 0 1,0 59,0a29.5,29.5 0 1,0 -59,0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:fillColor="#00000000" />
+</vector>

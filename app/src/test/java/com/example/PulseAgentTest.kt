@@ -89,4 +89,60 @@ class PulseAgentTest {
         val followUp = planner.plan("Open the second one")
         assertTrue(followUp.goal.contains("option #2", ignoreCase = true))
     }
+
+    @Test
+    fun `what time is it is answered from device state not executed`() {
+        val task = planner.plan("What time is it?")
+        assertTrue("time question must be a read-back", task.isReadBack)
+        assertTrue(task.readBackFacts.contains(com.example.agent.DeviceFact.TIME))
+        assertTrue(task.plannedSteps.isEmpty() || task.plannedSteps.all { it.startsWith("Reading") })
+    }
+
+    @Test
+    fun `check battery is answered from device state`() {
+        val task = planner.plan("Check my battery")
+        assertTrue(task.isReadBack)
+        assertTrue(task.readBackFacts.contains(com.example.agent.DeviceFact.BATTERY))
+    }
+
+    @Test
+    fun `turn off bluetooth stays an action not an answer`() {
+        val task = planner.plan("Turn off bluetooth")
+        assertTrue("action verbs must not route to read-back", !task.isReadBack)
+    }
+
+    @Test
+    fun `call request resolves the named contact`() {
+        val task = planner.plan("Call Akka")
+        assertEquals("Phone", task.targetApp)
+        assertEquals(RiskLevel.SENSITIVE, task.riskLevel)
+        assertEquals("Akka", task.payloadPreview)
+        val eval = firewall.evaluate(task)
+        assertTrue(eval is ActionFirewall.Evaluation.RequiresConfirmation)
+    }
+
+    @Test
+    fun `play on youtube stays on youtube with the song query`() {
+        val task = planner.plan("Play Bohemian Rhapsody on YouTube")
+        assertEquals("YouTube", task.targetApp)
+        assertTrue(
+            "song title must survive planning, was: ${task.payloadPreview}",
+            task.payloadPreview?.contains("Bohemian Rhapsody", ignoreCase = true) == true
+        )
+    }
+
+    @Test
+    fun `play without platform still routes to spotify`() {
+        val task = planner.plan("Play some music")
+        assertEquals("Spotify", task.targetApp)
+    }
+
+    @Test
+    fun `planner never invents flight prices`() {
+        val task = planner.plan("Find the cheapest flight from Bangalore to Delhi this Friday after 6 PM")
+        assertTrue(
+            "no fabricated prices allowed in plans, was: ${task.payloadPreview}",
+            task.payloadPreview?.contains("₹") != true && task.payloadPreview?.contains("IndiGo") != true
+        )
+    }
 }

@@ -36,20 +36,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         roleManager = AssistantRoleManager(this)
-        speechEngine = GeminiLiveSpeechEngine(this)
-        executionEngine = MobilerunExecutionEngine(this)
-        orchestrator = AgentOrchestrator(
-            speechEngine = speechEngine,
-            executionEngine = executionEngine,
-            taskPlanner = TaskPlanner(),
-            firewall = ActionFirewall(),
-            appContext = applicationContext
-        )
-
-        // The bridge is started by PulseApplication (process-scoped). This is a
-        // deliberate re-assert: it is idempotent, so rotation cannot flap the
-        // socket, and it points the bridge at whichever console is alive now.
-        AgentRuntime.attach(this, orchestrator)
+        orchestrator = AgentRuntime.getOrCreate(this)
+        speechEngine = orchestrator.speechEngine as? GeminiLiveSpeechEngine ?: GeminiLiveSpeechEngine(this)
+        executionEngine = orchestrator.executionEngine as? MobilerunExecutionEngine ?: MobilerunExecutionEngine(this)
         PulseMcpServer.start()
 
         handleAssistIntent(intent)
@@ -92,6 +81,7 @@ class MainActivity : ComponentActivity() {
             // The console is going away for good; the bridge stays listening but
             // reports the agent as unavailable rather than pointing at a dead one.
             AgentRuntime.detach(orchestrator)
+            orchestrator.destroy()
         }
         speechEngine.destroy()
     }

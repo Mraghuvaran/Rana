@@ -5,12 +5,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.voice.VoiceInteractionSession
 import android.util.Log
-import com.example.MainActivity
+import com.example.assistant.AssistActivity
 
 /**
  * PulseVoiceSession represents an active session of voice interaction with Pulse.
  * When invoked via system assist triggers (such as long-pressing the power button or home button),
- * this session brings forward Pulse's assistant HUD with auto-listening activated.
+ * this session brings forward Pulse's assistant floating overlay with auto-listening activated.
  */
 class PulseVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
@@ -25,14 +25,14 @@ class PulseVoiceSession(context: Context) : VoiceInteractionSession(context) {
         super.onShow(args, showFlags)
         Log.d(tag, "PulseVoiceSession shown with flags: $showFlags")
 
-        // Launch or bring forward Pulse's assistant HUD with auto-listen trigger
-        val intent = Intent(context, MainActivity::class.java).apply {
+        // Launch AssistActivity as a floating assistant overlay
+        val intent = Intent(context, AssistActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("EXTRA_ASSIST_INVOKED", true)
             putExtra("EXTRA_AUTO_LISTEN", true)
         }
         context.startActivity(intent)
-        finish()
+        hide()
     }
 
     override fun onHide() {

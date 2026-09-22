@@ -21,5 +21,8 @@ data class DeviceContext(
     val isInteractive: Boolean = true,
     /** Local wall-clock time, empty when not yet read. */
     val currentTime: String = "",
-    val deviceLocale: String = ""
+    val deviceLocale: String = "",
+    val isAccessibilityActive: Boolean = false,
+    val hasContactsPermission: Boolean = false,
+    val hasCallLogPermission: Boolean = false
 )

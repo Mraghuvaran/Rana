@@ -65,9 +65,9 @@ class TaskPlanner(
      */
     private fun readBackTask(userPrompt: String, deviceContext: DeviceContext?): AgentTask? {
         val lower = userPrompt.trim().lowercase()
-        if (ACTION_VERBS.containsMatchIn(lower)) return null
         val facts = detectReadFacts(lower)
         if (facts.isEmpty()) return null
+        if (!facts.contains(DeviceFact.CALL_LOG) && ACTION_VERBS.containsMatchIn(lower)) return null
 
         return AgentTask(
             id = UUID.randomUUID().toString().take(8),
@@ -98,16 +98,29 @@ class TaskPlanner(
         }
 
         // 2. Conversational Continuity / Follow-ups
+        // NOTE: lastResults is populated by AgentOrchestrator after each run (see
+        // recordResults below); without it "open the second one" has nothing to pick.
         if (isSessionActive() && currentSession.lastTask != null) {
             val prevTask = currentSession.lastTask!!
 
             // Follow-up: "Open the second one", "Select 2nd option", etc.
-            if (lower.contains("second one") || lower.contains("2nd") || lower.contains("option 2")) {
-                val chosen = currentSession.lastResults.getOrNull(1)
+            // Uses lastResults when the orchestrator has recorded them; otherwise
+            // falls back to tapping the visible option (honest attempt, may FAIL
+            // if nothing matches rather than pretending).
+            if (lower.contains("second one") || lower.contains("2nd") || lower.contains("option 2") ||
+                lower.contains("first one") || lower.contains("1st") || lower.contains("option 1") ||
+                lower.contains("third one") || lower.contains("3rd") || lower.contains("option 3")
+            ) {
+                val n = when {
+                    lower.contains("first") || lower.contains("1st") || lower.contains("option 1") -> 1
+                    lower.contains("third") || lower.contains("3rd") || lower.contains("option 3") -> 3
+                    else -> 2
+                }
+                val chosen = currentSession.lastResults.getOrNull(n - 1)
                 val goal = if (chosen != null) {
-                    "Open option #2 ($chosen) from previous search"
+                    "Open option #$n ($chosen) from previous search"
                 } else {
-                    "Open option #2 from the previous search"
+                    "Open option #$n from the previous search"
                 }
                 val task = AgentTask(
                     id = taskId,
@@ -117,11 +130,9 @@ class TaskPlanner(
                     constraints = listOf("Refer back to previous query: ${prevTask.userRequest}"),
                     confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
                     riskLevel = RiskLevel.SAFE,
-                    // One step only: the runner dispatches on step text, and the other
-                    // two were narration, not actions.
-                    plannedSteps = listOf("Opening details view"),
+                    plannedSteps = listOf("Tap option $n"),
                     targetApp = prevTask.targetApp ?: "Web",
-                    payloadPreview = chosen ?: "Option 2"
+                    payloadPreview = chosen ?: "Option $n"
                 )
                 currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
                 return task
@@ -144,6 +155,13 @@ class TaskPlanner(
                 currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
                 return task
             }
+        }
+
+        // 2b. Universal screen operator: scroll / nav / read / tap. These run on
+        // whatever is on screen now, so they come before app-specific branches.
+        screenOperatorTask(trimmed, lower, taskId, deviceContext)?.let { task ->
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
         }
 
         // 3. Phone call by contact name.
@@ -331,9 +349,11 @@ class TaskPlanner(
             return task
         }
 
-        // 10. Safe: Device settings (Bluetooth, WiFi, Volume, Flashlight)
+        // 10. Safe: Device settings (Bluetooth, WiFi, Volume, Flashlight, Brightness, DND)
         if (lower.contains("bluetooth") || lower.contains("wifi") || lower.contains("flashlight") ||
-            lower.contains("torch") || lower.contains("volume")) {
+            lower.contains("torch") || lower.contains("volume") || lower.contains("brightness") ||
+            lower.contains("do not disturb") || lower.contains("dnd") || lower.contains("silent mode")
+        ) {
             val task = AgentTask(
                 id = taskId,
                 userRequest = userPrompt,
@@ -352,6 +372,187 @@ class TaskPlanner(
                 plannedSteps = listOf("Applying requested change: $trimmed"),
                 targetApp = "System Settings",
                 payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10b. Alarms (dedicated branch: the generic settings branch produced
+        // "Applying requested change" which the executor only half-matched).
+        if (lower.contains("alarm") || lower.contains("wake me")) {
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Set alarm: $trimmed",
+                deviceContext = deviceContext,
+                constraints = listOf("Open the system Clock app", "User confirms in Clock UI"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SAFE,
+                plannedSteps = listOf("Setting alarm: $trimmed"),
+                targetApp = "Clock",
+                payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10b2. Timers (dedicated branch: dispatches to ACTION_SET_TIMER)
+        if (lower.contains("timer") || lower.contains("countdown")) {
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Set timer: $trimmed",
+                deviceContext = deviceContext,
+                constraints = listOf("Arm system countdown timer"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SAFE,
+                plannedSteps = listOf("Setting timer: $trimmed"),
+                targetApp = "Clock",
+                payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10c. SMS (before generic messaging: "send" alone must not hijack SMS).
+        if (lower.contains("sms") || lower.contains("text message") ||
+            (lower.startsWith("text ") && extractPersonName(trimmed) != null)
+        ) {
+            val recipient = extractPersonName(trimmed) ?: "the requested contact"
+            val body = extractMessageContent(trimmed)
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Send SMS to $recipient",
+                deviceContext = deviceContext,
+                constraints = listOf("Resolve contact", "Open messenger, user taps send"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SENSITIVE,
+                plannedSteps = listOf(
+                    "Send SMS to $recipient: $body",
+                    "FIREWALL CHECK: Awaiting confirmation to send"
+                ),
+                targetApp = "Messages",
+                payloadPreview = "$recipient: $body"
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10d. Email.
+        if (lower.contains("email") || lower.contains("e-mail") || lower.contains("mail ")) {
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Compose email: $trimmed",
+                deviceContext = deviceContext,
+                constraints = listOf("Open mail compose", "User taps send"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SENSITIVE,
+                plannedSteps = listOf("Compose email: $trimmed"),
+                targetApp = "Gmail",
+                payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10e. Contacts.
+        if (lower.contains("create contact") || lower.contains("add contact") ||
+            lower.contains("save contact") || lower.contains("new contact")
+        ) {
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Create contact: $trimmed",
+                deviceContext = deviceContext,
+                constraints = listOf("Open Contacts insert", "User saves"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SENSITIVE,
+                plannedSteps = listOf("Create contact: $trimmed"),
+                targetApp = "Contacts",
+                payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10f. Web: open link / search the web.
+        if (lower.contains("open url") || lower.contains("open link") ||
+            lower.startsWith("go to ") || lower.contains("browse to") ||
+            lower.contains("web search") || lower.contains("search the web") ||
+            lower.contains("google for") || Regex("""\b[\w-]+\.(com|org|net|io|in|co)\b""").containsMatchIn(lower)
+        ) {
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Web: $trimmed",
+                deviceContext = deviceContext,
+                constraints = listOf("Open browser or web search"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SAFE,
+                plannedSteps = listOf("Open URL: $trimmed"),
+                targetApp = "Chrome",
+                payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10g. Media transport: pause / resume / next / previous.
+        if (lower.contains("pause music") || lower.contains("resume music") ||
+            lower.contains("next song") || lower.contains("previous song") ||
+            lower.contains("next track") || lower.contains("previous track") ||
+            lower == "pause" || lower == "play"
+        ) {
+            val verb = when {
+                lower.contains("next") -> "Next track"
+                lower.contains("previous") -> "Previous track"
+                lower.contains("pause") -> "Pause music"
+                else -> "Play music"
+            }
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "$verb",
+                deviceContext = deviceContext,
+                constraints = listOf("Send media key to active session"),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SAFE,
+                plannedSteps = listOf("Media: $verb"),
+                targetApp = "Media",
+                payloadPreview = trimmed
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 10h. App info / uninstall (uninstall confirms twice: firewall + system).
+        if (lower.contains("app info") || lower.contains("app details") ||
+            lower.contains("uninstall") || lower.contains("remove app") || lower.contains("delete app")
+        ) {
+            val appName = extractAppName(trimmed) ?: trimmed
+            val uninstall = lower.contains("uninstall") || lower.contains("remove app") || lower.contains("delete app")
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = if (uninstall) "Uninstall $appName" else "Open app info: $appName",
+                deviceContext = deviceContext,
+                constraints = listOf(
+                    if (uninstall) "System uninstall prompt confirms" else "Open system app details"
+                ),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = if (uninstall) RiskLevel.SENSITIVE else RiskLevel.SAFE,
+                plannedSteps = if (uninstall) {
+                    listOf(
+                        "Uninstall app: $appName",
+                        "FIREWALL CHECK: Awaiting confirmation to uninstall"
+                    )
+                } else {
+                    listOf("Open app info: $appName")
+                },
+                targetApp = "Settings",
+                payloadPreview = appName
             )
             currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
             return task
@@ -379,18 +580,64 @@ class TaskPlanner(
             return task
         }
 
+        // 12. App Launching: "Open <app>", "Launch <app>", "Start <app>"
+        val openAppRegex = Regex("""(?i)^\s*(?:hey\s+pulse[,;\s]*)?(?:please\s+)?(?:can you\s+)?(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([a-zA-Z0-9\s\-_+]+?)(?:\s+app)?\s*$""")
+        val openAppMatch = openAppRegex.find(trimmed)
+        if (openAppMatch != null && !lower.contains("url") && !lower.contains("link") && !lower.contains("http") && !lower.contains("settings for")) {
+            val appName = openAppMatch.groupValues[1].trim()
+            if (appName.isNotBlank() && appName.lowercase() !in setOf("it", "this", "that", "something", "app")) {
+                val task = AgentTask(
+                    id = taskId,
+                    userRequest = trimmed,
+                    goal = "Open $appName",
+                    deviceContext = deviceContext,
+                    constraints = listOf("Launch application directly", "Bring to foreground"),
+                    confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
+                    riskLevel = RiskLevel.SAFE,
+                    plannedSteps = listOf("Open $appName"),
+                    targetApp = appName,
+                    payloadPreview = null
+                )
+                currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+                return task
+            }
+        }
+
+        // 13. General search queries: "what is ...", "how to ...", "find ..."
+        if (lower.startsWith("what ") || lower.startsWith("why ") || lower.startsWith("how ") ||
+            lower.startsWith("when ") || lower.startsWith("where ") || lower.startsWith("who ") ||
+            lower.startsWith("find ") || lower.startsWith("look up ") || lower.startsWith("search ")
+        ) {
+            val query = trimmed.removePrefix("look up ").removePrefix("Look up ")
+                .removePrefix("find ").removePrefix("Find ")
+                .removePrefix("search for ").removePrefix("Search for ")
+                .removePrefix("search ").removePrefix("Search ").trim()
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Web Search: $query",
+                deviceContext = deviceContext,
+                constraints = listOf("Search the web for query"),
+                confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
+                riskLevel = RiskLevel.SAFE,
+                plannedSteps = listOf("Search for $query"),
+                targetApp = "Chrome",
+                payloadPreview = query
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
         // Generic / Fallback Autonomous Task
         val task = AgentTask(
             id = taskId,
             userRequest = userPrompt,
-            goal = "Execute instruction: $userPrompt",
+            goal = "Offline mode: neural planner unavailable and no local rule matched",
             deviceContext = deviceContext,
-            constraints = listOf("Deconstruct instruction into atomic OS actions", "Verify execution"),
+            constraints = listOf("Unable to plan offline"),
             confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
             riskLevel = RiskLevel.SAFE,
-            // Deliberately not padded with narration: nothing here is a device action,
-            // so the run fails immediately and honestly instead of pretending to work.
-            plannedSteps = listOf("Executing requested instruction"),
+            plannedSteps = emptyList(),
             targetApp = "Pulse Agent",
             payloadPreview = userPrompt
         )
@@ -435,9 +682,26 @@ class TaskPlanner(
             lower.contains("is bluetooth off")) {
             facts += DeviceFact.BLUETOOTH
         }
+        if (lower.contains("ringer") || lower.contains("silent mode") && lower.contains("on") ||
+            lower.contains("what sound mode") || lower.contains("is my phone silent") ||
+            lower.contains("is my phone on silent")) {
+            facts += DeviceFact.RINGER
+        }
+        if (lower.contains("do not disturb") || lower.contains("dnd status") ||
+            lower.contains("is dnd on")) {
+            facts += DeviceFact.DO_NOT_DISTURB
+        }
         if (lower.contains("what app is open") || lower.contains("which app am i in") ||
             lower.contains("current app") || lower.contains("what's on screen")) {
             facts += DeviceFact.FOREGROUND_APP
+        }
+        if (lower.contains("who call") || lower.contains("who called") ||
+            lower.contains("call log") || lower.contains("recent call") ||
+            lower.contains("missed call") || lower.contains("did anyone call") ||
+            lower.contains("check call") || lower.contains("who rang") ||
+            lower.contains("last call")
+        ) {
+            facts += DeviceFact.CALL_LOG
         }
 
         return facts
@@ -520,16 +784,133 @@ class TaskPlanner(
     private fun extractMessageContent(text: String): String {
         val patterns = listOf(
             Regex("""(?:saying|that|say)\s+(.+)$""", RegexOption.IGNORE_CASE),
-            Regex("""\"([^\"]+)\"""")
+            Regex("""\"([^\"]+)\""""),
+            Regex("""(?::\s*)(.+)$""")
         )
         for (pattern in patterns) {
             val m = pattern.find(text)
-            if (m != null) return m.groupValues.last().trim()
-        }
-        if (text.contains("20 minutes late", ignoreCase = true)) {
-            return "Hey, I'm running 20 minutes late."
+            if (m != null) {
+                val v = m.groupValues.last().trim()
+                if (v.isNotBlank()) return v
+            }
         }
         return text.trim()
+    }
+
+    private fun extractAppName(text: String): String? {
+        val m = Regex(
+            """(?i)\b(?:uninstall|remove|delete|info|details)\s+(?:the\s+)?(?:app\s+)?([A-Za-z][\w .\-]{1,30})"""
+        ).find(text.trim()) ?: return null
+        return m.groupValues.getOrNull(1)?.trim()?.trimEnd('.', '!', '?')?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Universal screen operator. Runs on whatever is currently on screen, so it
+     * must stay ahead of app-specific branches: "scroll down" is about the
+     * visible list, not about Spotify.
+     */
+    private fun screenOperatorTask(
+        trimmed: String,
+        lower: String,
+        taskId: String,
+        deviceContext: DeviceContext?
+    ): AgentTask? {
+        fun task(goal: String, step: String, app: String = "Device"): AgentTask = AgentTask(
+            id = taskId,
+            userRequest = trimmed,
+            goal = goal,
+            deviceContext = deviceContext,
+            constraints = listOf("Act on the screen that is currently visible"),
+            confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+            riskLevel = RiskLevel.SAFE,
+            plannedSteps = listOf(step),
+            targetApp = app,
+            payloadPreview = trimmed
+        )
+        if (lower.contains("scroll down") || lower == "scroll" || lower.contains("swipe up") ||
+            lower.contains("scroll further down")
+        ) {
+            return task("Scroll down", "Scroll down")
+        }
+        if (lower.contains("scroll up") || lower.contains("swipe down") ||
+            lower.contains("scroll to top") || lower.contains("scroll back up")
+        ) {
+            return task("Scroll up", "Scroll up")
+        }
+        if (lower == "go back" || lower == "back" || lower.contains("press back") ||
+            lower.contains("hit back")
+        ) {
+            return task("Press Back", "Press back")
+        }
+        if (lower.contains("go home") || lower == "home" || lower.contains("home screen") ||
+            lower.contains("press home")
+        ) {
+            return task("Press Home", "Press home")
+        }
+        if (lower.contains("recent apps") || lower.contains("app switcher") ||
+            lower.contains("show recents") || lower.contains("overview screen")
+        ) {
+            return task("Open recent apps", "Open recent apps")
+        }
+        if (lower.contains("notification") && (lower.contains("open") || lower.contains("show") || lower.contains("pull") || lower.contains("check"))) {
+            return task("Open notifications", "Open notifications")
+        }
+        if (lower.contains("quick setting") || lower.contains("quick panel") ||
+            lower.contains("control center") || lower.contains("control centre")
+        ) {
+            return task("Open quick settings", "Open quick settings")
+        }
+        if (lower.contains("screenshot") || lower.contains("screen shot") ||
+            lower.contains("capture screen") || lower.contains("capture the screen")
+        ) {
+            return task("Take screenshot", "Take screenshot")
+        }
+        if (lower.contains("read screen") || lower.contains("read the screen") ||
+            lower.contains("describe screen") || lower.contains("what's on my screen") ||
+            lower.contains("whats on my screen")
+        ) {
+            return AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Read screen",
+                deviceContext = deviceContext,
+                constraints = listOf("Report only visible text"),
+                confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
+                riskLevel = RiskLevel.SAFE,
+                plannedSteps = listOf("Read screen"),
+                targetApp = "Device",
+                payloadPreview = null
+            )
+        }
+        // "Tap Save", "Click Allow", "Long-press the icon" — explicit UI grounding.
+        val tapMatch = Regex("""(?i)\b(?:tap|click|press|hit|choose|select)\s+(?:on\s+|the\s+)?(.{1,40})""")
+            .find(trimmed)
+        if (tapMatch != null && (lower.startsWith("tap ") || lower.startsWith("click ") ||
+                lower.startsWith("press ") || lower.startsWith("select "))
+        ) {
+            val label = tapMatch.groupValues.getOrNull(1)?.trim()?.trimEnd('.', '!', '?')
+            if (!label.isNullOrBlank()) {
+                return task("Tap $label", "Tap $label")
+            }
+        }
+        val holdMatch = Regex("""(?i)\b(?:long-press|long press|hold down|touch and hold)\s*(.*)""")
+            .find(trimmed)
+        if (holdMatch != null && (lower.contains("long") || lower.contains("hold"))) {
+            val label = holdMatch.groupValues.getOrNull(1)?.trim()
+                ?.removePrefix("on ")?.removePrefix("the ")?.trim()?.trimEnd('.', '!', '?')
+            if (!label.isNullOrBlank()) {
+                return task("Long-press $label", "Long-press $label: $label")
+            }
+        }
+        return null
+    }
+
+    /** Called by the orchestrator when a run ends so follow-ups can pick results. */
+    fun recordResults(results: List<String>) {
+        currentSession = currentSession.copy(
+            lastResults = results.take(10),
+            lastTimestampMs = System.currentTimeMillis()
+        )
     }
 
     private companion object {
@@ -539,9 +920,10 @@ class TaskPlanner(
          * would be answered with the current bluetooth state instead of changing it.
          */
         val ACTION_VERBS = Regex(
-            "\\b(turn|toggle|switch|enable|disable|set|open|launch|start|stop|play|call|dial|ring|send|message|" +
-                "text|whatsapp|buy|purchase|order|pay|transfer|delete|remove|create|add|schedule|book|navigate|" +
-                "remind|alarm|timer|increase|decrease|raise|lower|mute|unmute|flashlight|torch)\\b"
+            "\\b(turn|toggle|switch|enable|disable|set|open|launch|start|stop|play|pause|call|dial|ring|send|message|" +
+                "text|whatsapp|email|mail|buy|purchase|order|pay|transfer|delete|remove|uninstall|create|add|schedule|book|navigate|" +
+                "remind|alarm|timer|increase|decrease|raise|lower|mute|unmute|flashlight|torch|scroll|swipe|tap|click|press|" +
+                "brightness|silence|record|screenshot|capture)\\b"
         )
     }
 }

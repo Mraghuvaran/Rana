@@ -7,15 +7,17 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class MobilerunExecutionEngine(
     private val context: Context? = null,
-    private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Default)
+    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) : MobileExecutionEngine {
 
     private val _currentSteps = MutableStateFlow<List<ExecutionStep>>(emptyList())
@@ -70,7 +72,11 @@ class MobilerunExecutionEngine(
                         step.title.contains("Awaiting confirmation", ignoreCase = true)) {
                         _currentStatus.value = ExecutionStatus.PAUSED
                         confirmationDeferred = CompletableDeferred()
-                        val confirmed = confirmationDeferred?.await() ?: false
+                        // A paused run must not live forever: 5 minutes with no
+                        // answer auto-cancels so a stale confirmation can't fire later.
+                        val confirmed = withTimeoutOrNull(300_000L) {
+                            confirmationDeferred?.await()
+                        } ?: false
                         if (!confirmed) {
                             _currentSteps.value = _currentSteps.value.mapIndexed { idx, s ->
                                 if (idx == i) s.copy(state = StepState.FAILED, detail = "Action cancelled by user") else s
@@ -82,13 +88,16 @@ class MobilerunExecutionEngine(
                         _currentStatus.value = ExecutionStatus.RUNNING
                         stepDetail = "User confirmed action"
                     } else {
-                        // Execute mobile device or accessibility action
-                        stepDetail = MobileActionExecutor.executeStepAction(
-                            context = context,
-                            stepTitle = step.title,
-                            targetApp = task.targetApp,
-                            payloadPreview = task.payloadPreview
-                        )
+                        // Execute mobile device or accessibility action, bounded so
+                        // one hung screen read can't wedge the whole run.
+                        stepDetail = withTimeoutOrNull(30_000L) {
+                            MobileActionExecutor.executeStepAction(
+                                context = context,
+                                stepTitle = step.title,
+                                targetApp = task.targetApp,
+                                payloadPreview = task.payloadPreview
+                            )
+                        } ?: (MobileActionExecutor.FAILURE_PREFIX + "the step timed out after 30 seconds")
                     }
 
                     // A FAILED: prefix means the step genuinely did not happen.

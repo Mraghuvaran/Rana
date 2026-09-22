@@ -23,11 +23,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -59,7 +62,7 @@ enum class GeminiVoice(val voiceName: String, val description: String, val gende
 class GeminiLiveSpeechEngine(
     private val context: Context,
     private val apiService: GeminiApiService = GeminiApiClient.service,
-    private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Main)
+    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) : SpeechEngine {
 
     private val tag = "GeminiLiveSpeechEngine"
@@ -92,6 +95,8 @@ class GeminiLiveSpeechEngine(
     private var recognitionDeferred: CompletableDeferred<String>? = null
     private var audioSimulationJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var platformTts: android.speech.tts.TextToSpeech? = null
+    private var platformTtsReady = false
 
     init {
         initSpeechRecognizer()
@@ -299,13 +304,16 @@ class GeminiLiveSpeechEngine(
         }
 
         if (!playedWithGemini) {
-            // Fallback: high-fidelity organic wave playback
+            // Honest fallback: platform TTS so the user hears the words even when
+            // network voice fails. The old path animated the orb in silence.
             _isLiveGeminiVoiceActive.value = false
-            withContext(Dispatchers.Main) {
-                startSpeakingWaveSimulation(text.length * 65L)
+            val spoke = speakWithPlatformTts(text)
+            if (!spoke) {
+                withContext(Dispatchers.Main) {
+                    startSpeakingWaveSimulation((text.length * 65L).coerceIn(800L, 2500L))
+                }
+                delay((text.length * 40L).coerceIn(800L, 2500L))
             }
-            val durationMs = (text.length * 60L).coerceIn(1200L, 4500L)
-            delay(durationMs)
         }
 
         withContext(Dispatchers.Main) {
@@ -381,6 +389,7 @@ class GeminiLiveSpeechEngine(
     }
 
     private suspend fun playAudioBytes(rawBytes: ByteArray, mimeType: String) = withContext(Dispatchers.IO) {
+        var tempFile: File? = null
         try {
             val audioBytes = if (mimeType.contains("pcm") || (!isHeaderWav(rawBytes) && !isHeaderMp3(rawBytes))) {
                 wrapPcmWithWavHeader(rawBytes, 24000, 1, 16)
@@ -388,7 +397,7 @@ class GeminiLiveSpeechEngine(
                 rawBytes
             }
 
-            val tempFile = File.createTempFile("gemini_live_speech_", ".wav", context.cacheDir)
+            tempFile = File.createTempFile("gemini_live_speech_", ".wav", context.cacheDir)
             FileOutputStream(tempFile).use { fos ->
                 fos.write(audioBytes)
             }
@@ -400,11 +409,11 @@ class GeminiLiveSpeechEngine(
                 mediaPlayer = MediaPlayer().apply {
                     setDataSource(tempFile.absolutePath)
                     setOnCompletionListener {
-                        playbackFinished.complete(Unit)
+                        if (playbackFinished.isActive) playbackFinished.complete(Unit)
                     }
                     setOnErrorListener { _, what, extra ->
                         Log.e(tag, "MediaPlayer error: what=$what, extra=$extra")
-                        playbackFinished.complete(Unit)
+                        if (playbackFinished.isActive) playbackFinished.complete(Unit)
                         true
                     }
                     prepare()
@@ -415,10 +424,79 @@ class GeminiLiveSpeechEngine(
                 startLiveAudioWaveVisualizer()
             }
 
-            playbackFinished.await()
-            tempFile.delete()
+            withTimeoutOrNull(120_000L) { playbackFinished.await() }
         } catch (e: Exception) {
             Log.e(tag, "Error playing Gemini audio bytes", e)
+        } finally {
+            try { tempFile?.delete() } catch (_: Exception) { }
+        }
+    }
+
+    /**
+     * Platform TTS fallback. Returns true when the words were actually spoken,
+     * false when TTS is unavailable — then the caller shows a brief orb pulse.
+     */
+    private suspend fun speakWithPlatformTts(text: String): Boolean {
+        return try {
+            val tts = getOrInitPlatformTts() ?: return false
+            if (!platformTtsReady) return false
+            withContext(Dispatchers.Main) { startSpeakingWaveSimulation(60_000L) }
+            suspendCancellableCoroutine { cont ->
+                try {
+                    val utteranceId = "pulse_${System.currentTimeMillis()}"
+                    tts.setOnUtteranceProgressListener(object :
+                        android.speech.tts.UtteranceProgressListener() {
+                        override fun onDone(id: String?) {
+                            if (cont.isActive) cont.resume(true) {}
+                        }
+                        override fun onError(id: String?) {
+                            if (cont.isActive) cont.resume(false) {}
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?, errorCode: Int) {
+                            if (cont.isActive) cont.resume(false) {}
+                        }
+                        override fun onStart(id: String?) { }
+                    })
+                    val params = android.os.Bundle()
+                    val queued = tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                    if (queued != android.speech.tts.TextToSpeech.SUCCESS) {
+                        if (cont.isActive) cont.resume(false) {}
+                    }
+                } catch (e: Exception) {
+                    Log.w(tag, "Platform TTS speak failed: ${e.message}")
+                    if (cont.isActive) cont.resume(false) {}
+                }
+                cont.invokeOnCancellation {
+                    try { tts.stop() } catch (_: Exception) { }
+                }
+            }.let { withTimeoutOrNull(60_000L, { it }) ?: false }
+        } catch (e: Exception) {
+            Log.w(tag, "Platform TTS unavailable: ${e.message}")
+            false
+        } finally {
+            audioSimulationJob?.cancel()
+        }
+    }
+
+    private suspend fun getOrInitPlatformTts(): android.speech.tts.TextToSpeech? {
+        platformTts?.let { return it }
+        return suspendCancellableCoroutine { cont ->
+            try {
+                val tts = android.speech.tts.TextToSpeech(context.applicationContext ?: context) { status ->
+                    platformTtsReady = status == android.speech.tts.TextToSpeech.SUCCESS
+                    if (platformTtsReady) {
+                        try {
+                            platformTts?.language = Locale.getDefault()
+                        } catch (_: Exception) { }
+                    }
+                    if (cont.isActive) cont.resume(platformTts) {}
+                }
+                platformTts = tts
+            } catch (e: Exception) {
+                Log.w(tag, "Platform TTS init failed: ${e.message}")
+                if (cont.isActive) cont.resume(null) {}
+            }
         }
     }
 
@@ -502,6 +580,11 @@ class GeminiLiveSpeechEngine(
         audioSimulationJob?.cancel()
         liveClient.handleInterruption()
         try {
+            platformTts?.stop()
+        } catch (e: Exception) {
+            Log.e(tag, "Error stopping platform TTS", e)
+        }
+        try {
             if (mediaPlayer?.isPlaying == true) {
                 mediaPlayer?.stop()
             }
@@ -569,8 +652,13 @@ class GeminiLiveSpeechEngine(
             speechRecognizer?.destroy()
             mediaPlayer?.release()
             mediaPlayer = null
+            platformTts?.stop()
+            platformTts?.shutdown()
+            platformTts = null
+            platformTtsReady = false
         } catch (e: Exception) {
             Log.e(tag, "Error destroying speech engine", e)
         }
+        coroutineScope.cancel()
     }
 }

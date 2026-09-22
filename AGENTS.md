@@ -99,13 +99,13 @@ user input (voice orb / mic FAB / text field)
 
 | Area | Files |
 |---|---|
-| Plan | `agent/TaskPlanner.kt`, `gemini/GeminiAgentPlanner.kt` |
+| Plan | `agent/TaskPlanner.kt`, `gemini/GeminiAgentPlanner.kt`, `gemini/GeminiTools.kt` |
 | Truth | `agent/DeviceStateReader.kt`, `agent/DeviceContext.kt`, `agent/AgentTask.kt` |
 | Safety | `agent/ActionFirewall.kt`, `agent/ConfirmationPolicy.kt`, `agent/RiskLevel.kt` |
-| Run | `agent/AgentOrchestrator.kt`, `mobilerun/MobilerunExecutionEngine.kt`, `mobilerun/MobileActionExecutor.kt` |
+| Run | `agent/AgentOrchestrator.kt`, `mcp/AgentRuntime.kt`, `mobilerun/MobilerunExecutionEngine.kt`, `mobilerun/MobileActionExecutor.kt` |
 | Voice | `speech/GeminiLiveSpeechEngine.kt`, `speech/GeminiMultimodalLiveClient.kt` (`AndroidSpeechEngine` is currently unreachable dead code) |
 | Control | `accessibility/PulseAccessibilityService.kt`, `res/xml/pulse_accessibility_service_config.xml` |
-| UI | `ui/PulseScreen.kt`, `ui/AuroraOrb.kt`, `ui/ExecutionTimeline.kt`, `ui/ConfirmationSheet.kt`, `ui/theme/Aurora.kt` |
+| UI | `ui/PulseScreen.kt`, `ui/AssistOverlay.kt`, `ui/AuroraOrb.kt`, `ui/ExecutionTimeline.kt`, `ui/ConfirmationSheet.kt`, `ui/theme/Aurora.kt` |
 | Entry | `MainActivity.kt`, `assistant/AssistActivity.kt`, `voice/PulseVoice*.kt` |
 | Tests | `app/src/test/java/com/example/` (`PulseAgentTest`, `MobilerunExecutionEngineTest`, `GeminiAgentPlannerTest`, + Robolectric) |
 
@@ -171,7 +171,21 @@ use `adb exec-out screencap -p` and a vision-capable subagent instead.
   refused and wastes a lot of time.
 - `am force-stop` clears `enabled_accessibility_services`. Re-`settings put` it
   after every force-stop or install, or screen control silently degrades.
+- `adb install -r` / package reinstallation clears Android's `secure assistant` and
+  `secure voice_interaction_service`. When testing hardware assist keys (`KEYCODE_ASSIST` 219)
+  or side-key long-press, re-set both:
+  `adb shell settings put secure assistant com.aistudio.pulseagent.plsjqv/com.example.assistant.AssistActivity`
+  `adb shell settings put secure voice_interaction_service com.aistudio.pulseagent.plsjqv/com.example.voice.PulseVoiceInteractionService`
+- `AssistActivity` must retain `android:taskAffinity=""`, `android:excludeFromRecents="true"`,
+  and `android:launchMode="singleInstance"` with `@style/Theme.Pulse.AssistOverlay`.
+  Without task isolation, dismissing the floating assistant brings `MainActivity` to the
+  foreground instead of returning the user to whatever third-party app they were on.
+- Global navigation actions (`notifications`, `quick settings`, `home`, `back`, `recents`,
+  `screenshot`) must be excluded from `isLaunchStep()` in `MobileActionExecutor`, or the executor
+  attempts to resolve them as application package labels instead of dispatching the accessibility
+  service's `performGlobalAction()`.
 - WhatsApp is not installed on the emulator, so messaging flows legitimately end
   in `FAILED:` — that is honest behaviour, not a regression.
 - `design/` (spec HTML + screenshots) is untracked working material. Do not commit
   unless asked. Nothing in this repo gets committed without an explicit request.
+

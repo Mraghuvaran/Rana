@@ -1,14 +1,18 @@
 package com.example.mcp
 
 import android.content.Context
+import com.example.agent.ActionFirewall
 import com.example.agent.AgentOrchestrator
+import com.example.agent.TaskPlanner
+import com.example.mobilerun.MobilerunExecutionEngine
+import com.example.speech.GeminiLiveSpeechEngine
 
 /**
  * Process-wide handle on the live agent.
  *
- * [MainActivity] creates a fresh [AgentOrchestrator] on every recreation, but the
+ * [MainActivity] creates or reuses an [AgentOrchestrator], and the
  * on-device bridge (see [PulseMcpServer]) is process-scoped: it must always point
- * at whatever orchestrator is currently on screen. Attaching here is what keeps the
+ * at whatever orchestrator is currently active. Attaching here is what keeps the
  * two from drifting apart.
  */
 object AgentRuntime {
@@ -33,6 +37,28 @@ object AgentRuntime {
     fun detach(orchestrator: AgentOrchestrator) {
         if (this.orchestrator === orchestrator) {
             this.orchestrator = null
+        }
+    }
+
+    fun getOrCreate(context: Context): AgentOrchestrator {
+        orchestrator?.let { return it }
+        return synchronized(this) {
+            orchestrator?.let { return it }
+            val appCtx = context.applicationContext
+            val speechEngine = GeminiLiveSpeechEngine(appCtx)
+            val executionEngine = MobilerunExecutionEngine(appCtx)
+            val firewall = ActionFirewall(
+                strictMode = ActionFirewall.loadStrictMode(appCtx)
+            )
+            val newOrchestrator = AgentOrchestrator(
+                speechEngine = speechEngine,
+                executionEngine = executionEngine,
+                taskPlanner = TaskPlanner(),
+                firewall = firewall,
+                appContext = appCtx
+            )
+            attach(appCtx, newOrchestrator)
+            newOrchestrator
         }
     }
 }

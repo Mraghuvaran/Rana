@@ -29,7 +29,10 @@ enum class DeviceFact {
     NETWORK,
     STORAGE,
     BLUETOOTH,
-    FOREGROUND_APP
+    FOREGROUND_APP,
+    RINGER,
+    DO_NOT_DISTURB,
+    CALL_LOG
 }
 
 /**
@@ -49,6 +52,9 @@ object DeviceStateReader {
     fun read(context: Context): DeviceContext {
         val battery = batteryState(context)
         val network = isNetworkAvailable(context)
+        val isA11y = PulseAccessibilityService.isAccessibilityEnabled(context)
+        val hasContacts = context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hasCallLog = context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == android.content.pm.PackageManager.PERMISSION_GRANTED
         return DeviceContext(
             foregroundApp = PulseAccessibilityService.foregroundPackage.value,
             packageName = PulseAccessibilityService.foregroundPackage.value,
@@ -62,7 +68,10 @@ object DeviceStateReader {
             isDeviceLocked = isDeviceLocked(context),
             isInteractive = isInteractive(context),
             currentTime = time(context),
-            deviceLocale = Locale.getDefault().toString()
+            deviceLocale = Locale.getDefault().toString(),
+            isAccessibilityActive = isA11y,
+            hasContactsPermission = hasContacts,
+            hasCallLogPermission = hasCallLog
         )
     }
 
@@ -110,6 +119,17 @@ object DeviceStateReader {
             if (pkg.isNullOrBlank()) "I can't tell which app is in front right now."
             else "$pkg is in the foreground."
         }
+        DeviceFact.RINGER -> {
+            when (ringerMode(context)) {
+                android.media.AudioManager.RINGER_MODE_SILENT -> "Your phone is silent."
+                android.media.AudioManager.RINGER_MODE_VIBRATE -> "Your phone is on vibrate."
+                else -> "Your phone's ringer is on."
+            }
+        }
+        DeviceFact.DO_NOT_DISTURB -> {
+            if (isDndOn(context)) "Do-not-disturb is on." else "Do-not-disturb is off."
+        }
+        DeviceFact.CALL_LOG -> recentCalls(context)
     }
 
     /** Composes several facts into one answer, so "time and battery" is a single reply. */
@@ -183,6 +203,25 @@ object DeviceStateReader {
         }
     }
 
+    private fun ringerMode(context: Context): Int {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.ringerMode ?: android.media.AudioManager.RINGER_MODE_NORMAL
+        } catch (e: Exception) {
+            android.media.AudioManager.RINGER_MODE_NORMAL
+        }
+    }
+
+    private fun isDndOn(context: Context): Boolean {
+        return try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.currentInterruptionFilter != null &&
+                nm.currentInterruptionFilter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /** Free space on /data in gigabytes, or null when the platform will not report it. */
     fun freeStorageGb(): Double? {
         return try {
@@ -190,6 +229,64 @@ object DeviceStateReader {
             stat.availableBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    private fun recentCalls(context: Context): String {
+        if (context.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return "Call log permission is not granted. Please grant Call Logs permission in app settings."
+        }
+        return try {
+            val cursor = context.contentResolver.query(
+                android.provider.CallLog.Calls.CONTENT_URI,
+                arrayOf(
+                    android.provider.CallLog.Calls.CACHED_NAME,
+                    android.provider.CallLog.Calls.NUMBER,
+                    android.provider.CallLog.Calls.TYPE,
+                    android.provider.CallLog.Calls.DATE
+                ),
+                null,
+                null,
+                "${android.provider.CallLog.Calls.DATE} DESC"
+            )
+            cursor?.use { c ->
+                val list = mutableListOf<String>()
+                val nameIdx = c.getColumnIndex(android.provider.CallLog.Calls.CACHED_NAME)
+                val numIdx = c.getColumnIndex(android.provider.CallLog.Calls.NUMBER)
+                val typeIdx = c.getColumnIndex(android.provider.CallLog.Calls.TYPE)
+                val dateIdx = c.getColumnIndex(android.provider.CallLog.Calls.DATE)
+                val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+                val isTodayFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+                val todayStr = isTodayFormat.format(Date())
+
+                var count = 0
+                while (c.moveToNext() && count < 5) {
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    val number = if (numIdx >= 0) c.getString(numIdx) else "unknown"
+                    val type = if (typeIdx >= 0) c.getInt(typeIdx) else -1
+                    val dateLong = if (dateIdx >= 0) c.getLong(dateIdx) else 0L
+                    val dateObj = Date(dateLong)
+                    val timeStr = timeFormat.format(dateObj)
+                    val dayStr = if (isTodayFormat.format(dateObj) == todayStr) "today at $timeStr" else SimpleDateFormat("MMM d 'at' h:mm a", Locale.getDefault()).format(dateObj)
+                    val caller = if (!name.isNullOrBlank()) name else number
+                    val typeStr = when (type) {
+                        android.provider.CallLog.Calls.MISSED_TYPE -> "Missed call from"
+                        android.provider.CallLog.Calls.INCOMING_TYPE -> "Incoming call from"
+                        android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing call to"
+                        android.provider.CallLog.Calls.REJECTED_TYPE -> "Rejected call from"
+                        else -> "Call with"
+                    }
+                    list.add("$typeStr $caller $dayStr")
+                    count++
+                }
+                if (list.isEmpty()) {
+                    "No recent calls found in your call log."
+                } else {
+                    "Recent calls: " + list.joinToString("; ") + "."
+                }
+            } ?: "Unable to access call log."
+        } catch (e: Exception) {
+            "Unable to read call log: ${e.localizedMessage ?: "unknown error"}"
         }
     }
 

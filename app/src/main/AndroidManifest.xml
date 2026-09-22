@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Direct dial when granted; otherwise the dialer opens with the number filled -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
 
     <!-- Setting a timer/alarm is a normal permission: without it the platform throws
          "Permission Denial ... requires com.android.alarm.permission.SET_ALARM" and
@@ -61,9 +62,12 @@
         <activity
             android:name=".assistant.AssistActivity"
             android:exported="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/Theme.Pulse.AssistOverlay">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <action android:name="android.intent.action.VOICE_ASSIST" />

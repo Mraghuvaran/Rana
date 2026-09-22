@@ -93,36 +93,48 @@ class PulseAccessibilityService : AccessibilityService() {
     fun getVisibleElements(): List<UiElementInfo> {
         val root = rootInActiveWindow ?: return emptyList()
         val elements = mutableListOf<UiElementInfo>()
-        traverseHierarchy(root, elements)
+        traverseHierarchy(root, elements, depth = 0)
         return elements
     }
 
-    private fun traverseHierarchy(node: AccessibilityNodeInfo?, list: MutableList<UiElementInfo>) {
-        if (node == null) return
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
+    private fun traverseHierarchy(node: AccessibilityNodeInfo?, list: MutableList<UiElementInfo>, depth: Int) {
+        if (node == null || depth > 30) return
+        try {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
 
-        val text = node.text?.toString()
-        val contentDesc = node.contentDescription?.toString()
-        val viewId = node.viewIdResourceName
+            val text = node.text?.toString()
+            val contentDesc = node.contentDescription?.toString()
+            val viewId = try { node.viewIdResourceName } catch (_: Exception) { null }
 
-        if (!text.isNullOrBlank() || !contentDesc.isNullOrBlank() || node.isClickable) {
-            list.add(
-                UiElementInfo(
-                    text = text,
-                    contentDescription = contentDesc,
-                    viewId = viewId,
-                    isClickable = node.isClickable,
-                    bounds = rect,
-                    className = node.className?.toString() ?: ""
+            if (!text.isNullOrBlank() || !contentDesc.isNullOrBlank() || node.isClickable) {
+                list.add(
+                    UiElementInfo(
+                        text = text,
+                        contentDescription = contentDesc,
+                        viewId = viewId,
+                        isClickable = node.isClickable,
+                        bounds = rect,
+                        className = node.className?.toString() ?: ""
+                    )
                 )
-            )
-        }
+            }
 
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            traverseHierarchy(child, list)
-        }
+            for (i in 0 until node.childCount) {
+                var child: AccessibilityNodeInfo? = null
+                try {
+                    child = node.getChild(i)
+                    traverseHierarchy(child, list, depth + 1)
+                } catch (_: Exception) {
+                } finally {
+                    // getChild() returns a new reference the caller owns; recycle the
+                    // ones we don't hand out. Nodes added to `out` lists are NOT
+                    // recycled here — their owner recycles after use.
+                    // traverseHierarchy copies only strings, so its children are safe.
+                    try { child?.recycle() } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     /**
@@ -140,23 +152,77 @@ class PulseAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return emptyList()
         if (text.isBlank()) return emptyList()
         val matches = mutableListOf<AccessibilityNodeInfo>()
-        collectByText(root, text, matches)
-        if (matches.isNotEmpty()) return matches
-        return root.findAccessibilityNodeInfosByText(text)
+        collectByText(root, text, matches, depth = 0)
+        if (matches.isNotEmpty()) {
+            // Prefer visible, clickable matches first so "Tap Send" hits the button,
+            // not a hidden template node carrying the same string.
+            return matches.sortedWith(
+                compareByDescending<AccessibilityNodeInfo> {
+                    try { it.isVisibleToUser } catch (_: Exception) { false }
+                }.thenByDescending {
+                    try { it.isClickable } catch (_: Exception) { false }
+                }
+            )
+        }
+        return try { root.findAccessibilityNodeInfosByText(text) } catch (_: Exception) { emptyList() }
     }
 
     private fun collectByText(
         node: AccessibilityNodeInfo?,
         needle: String,
         out: MutableList<AccessibilityNodeInfo>,
+        depth: Int,
     ) {
-        if (node == null) return
-        val haystack = buildString {
-            node.text?.toString()?.let { append(it).append('\n') }
-            node.contentDescription?.toString()?.let { append(it).append('\n') }
-        }
-        if (haystack.contains(needle, ignoreCase = true)) out.add(node)
-        for (i in 0 until node.childCount) collectByText(node.getChild(i), needle, out)
+        if (node == null || depth > 30) return
+        try {
+            val haystack = buildString {
+                node.text?.toString()?.let { append(it).append('\n') }
+                node.contentDescription?.toString()?.let { append(it).append('\n') }
+            }
+            if (haystack.contains(needle, ignoreCase = true)) {
+                // Ownership transfers to `out`; do NOT recycle here.
+                out.add(AccessibilityNodeInfo.obtain(node))
+            }
+            for (i in 0 until node.childCount) {
+                var child: AccessibilityNodeInfo? = null
+                try {
+                    child = node.getChild(i)
+                    collectByText(child, needle, out, depth + 1)
+                } catch (_: Exception) {
+                } finally {
+                    try { child?.recycle() } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
+    }
+
+    /** Visible text on screen, top-to-bottom, de-duplicated. For "read screen". */
+    fun getScreenTexts(maxChars: Int = 800): String {
+        val root = rootInActiveWindow ?: return ""
+        val seen = LinkedHashSet<String>()
+        collectTexts(root, seen, depth = 0)
+        val joined = seen.joinToString(". ").take(maxChars)
+        return joined.ifBlank { "" }
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo?, out: LinkedHashSet<String>, depth: Int) {
+        if (node == null || depth > 30 || out.size > 60) return
+        try {
+            val t = node.text?.toString()?.trim()
+            if (!t.isNullOrBlank() && t.length in 2..140) out.add(t)
+            val cd = node.contentDescription?.toString()?.trim()
+            if (!cd.isNullOrBlank() && cd.length in 2..140 && cd != t) out.add(cd)
+            for (i in 0 until node.childCount) {
+                var child: AccessibilityNodeInfo? = null
+                try {
+                    child = node.getChild(i)
+                    collectTexts(child, out, depth + 1)
+                } catch (_: Exception) {
+                } finally {
+                    try { child?.recycle() } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     fun findNodesByViewId(viewId: String): List<AccessibilityNodeInfo> {
@@ -226,28 +292,91 @@ class PulseAccessibilityService : AccessibilityService() {
 
     fun clickNode(node: AccessibilityNodeInfo): Boolean {
         // Try clicking target node
-        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            return true
-        }
-
-        // Try climbing parent tree for clickable container
-        var parent = node.parent
-        while (parent != null) {
-            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        try {
+            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true
             }
-            parent = parent.parent
-        }
+        } catch (_: Exception) { }
 
-        // Fall back to tap at center coordinate
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        val cx = rect.centerX().toFloat()
-        val cy = rect.centerY().toFloat()
-        val path = Path().apply { moveTo(cx, cy) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 50)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
+        // Try climbing parent tree for clickable container
+        try {
+            var parent = node.parent
+            var hops = 0
+            while (parent != null && hops < 6) {
+                try {
+                    if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
+                } catch (_: Exception) { }
+                val next = try { parent.parent } catch (_: Exception) { null }
+                parent = next
+                hops++
+            }
+        } catch (_: Exception) { }
+
+        // No blind gesture fallback: dispatchGesture(true) only means "dispatched",
+        // not "tapped the right control", and callers reported it as success.
+        // A miss must stay a miss so the engine can fail honestly.
+        return false
+    }
+
+    fun longClickNode(node: AccessibilityNodeInfo): Boolean {
+        return try {
+            if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+            var parent = try { node.parent } catch (_: Exception) { null }
+            var hops = 0
+            while (parent != null && hops < 4) {
+                try {
+                    if (parent.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+                } catch (_: Exception) { }
+                parent = try { parent.parent } catch (_: Exception) { null }
+                hops++
+            }
+            false
+        } catch (_: Exception) { false }
+    }
+
+    fun longClickByText(text: String): Boolean {
+        val matches = findNodesByText(text)
+        try {
+            val target = matches.firstOrNull() ?: return false
+            return longClickNode(target)
+        } finally {
+            matches.forEach { try { it.recycle() } catch (_: Exception) { } }
+        }
+    }
+
+    /** Scrolls the nearest scrollable container. forward=true = scroll down. */
+    fun scrollOnce(forward: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val scroller = findScrollable(root, depth = 0)
+        return try {
+            scroller?.performAction(
+                if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            ) == true
+        } catch (_: Exception) { false }
+    }
+
+    private fun findScrollable(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (node == null || depth > 25) return null
+        try {
+            if (node.isScrollable && node.isVisibleToUser && node.isEnabled) {
+                return AccessibilityNodeInfo.obtain(node)
+            }
+            for (i in 0 until node.childCount) {
+                var child: AccessibilityNodeInfo? = null
+                try {
+                    child = node.getChild(i)
+                    val hit = findScrollable(child, depth + 1)
+                    if (hit != null) return hit
+                } catch (_: Exception) {
+                } finally {
+                    try { child?.recycle() } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
+        return null
     }
 
     fun inputText(node: AccessibilityNodeInfo, text: String): Boolean {
@@ -268,20 +397,35 @@ class PulseAccessibilityService : AccessibilityService() {
     fun findEditableNode(): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
         val candidates = mutableListOf<AccessibilityNodeInfo>()
-        collectEditable(root, candidates)
-        return candidates.firstOrNull { it.isFocused } ?: candidates.firstOrNull()
+        collectEditable(root, candidates, depth = 0)
+        val hit = candidates.firstOrNull {
+            try { it.isFocused } catch (_: Exception) { false }
+        } ?: candidates.firstOrNull()
+        // Recycle the losers; ownership of `hit` transfers to the caller.
+        candidates.forEach { if (it != hit) try { it.recycle() } catch (_: Exception) { } }
+        return hit
     }
 
-    private fun collectEditable(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null) return
-        val isEditable = node.isEditable ||
-            node.className?.toString()?.contains("EditText", ignoreCase = true) == true
-        if (isEditable && node.isEnabled && node.isVisibleToUser) {
-            out.add(node)
-        }
-        for (i in 0 until node.childCount) {
-            collectEditable(node.getChild(i), out)
-        }
+    private fun collectEditable(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>, depth: Int) {
+        if (node == null || depth > 30) return
+        try {
+            val isEditable = try { node.isEditable } catch (_: Exception) { false } ||
+                node.className?.toString()?.contains("EditText", ignoreCase = true) == true
+            val usable = try { node.isEnabled && node.isVisibleToUser } catch (_: Exception) { false }
+            if (isEditable && usable) {
+                out.add(AccessibilityNodeInfo.obtain(node))
+            }
+            for (i in 0 until node.childCount) {
+                var child: AccessibilityNodeInfo? = null
+                try {
+                    child = node.getChild(i)
+                    collectEditable(child, out, depth + 1)
+                } catch (_: Exception) {
+                } finally {
+                    try { child?.recycle() } catch (_: Exception) { }
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     /**
@@ -290,13 +434,29 @@ class PulseAccessibilityService : AccessibilityService() {
      * Revealing a collapsed search bar is not just a tap: the tap often *navigates*
      * (Settings' bar opens a whole `SearchActivity`), so the EditText lands a beat
      * later. A single fixed sleep either wastes time or gives up too early — this
-     * polls. Must be called off the main thread.
+     * polls. Must be called off the main thread (blocking); use
+     * [awaitEditableNodeSuspend] from coroutines.
      */
     fun awaitEditableNode(timeoutMs: Long = 1_500L): AccessibilityNodeInfo? {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            // Never block the UI thread: do one immediate lookup only.
+            return findEditableNode()
+        }
         findEditableNode()?.let { return it }
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(150)
+            try { Thread.sleep(150) } catch (_: InterruptedException) { return null }
+            findEditableNode()?.let { return it }
+        }
+        return null
+    }
+
+    /** Coroutine-friendly variant: polls with delay instead of Thread.sleep. */
+    suspend fun awaitEditableNodeSuspend(timeoutMs: Long = 1_500L): AccessibilityNodeInfo? {
+        findEditableNode()?.let { return it }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            kotlinx.coroutines.delay(150)
             findEditableNode()?.let { return it }
         }
         return null
@@ -316,11 +476,32 @@ class PulseAccessibilityService : AccessibilityService() {
 
     fun clickByText(text: String): Boolean {
         val matches = findNodesByText(text)
-        val target = matches.firstOrNull() ?: return false
-        return clickNode(target)
+        if (matches.isEmpty()) return false
+        return try {
+            clickNode(matches.first())
+        } finally {
+            matches.forEach { try { it.recycle() } catch (_: Exception) { } }
+        }
     }
 
     fun globalHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
     fun globalBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
     fun globalRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun openPowerDialog(): Boolean = performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+    fun lockScreen(): Boolean {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            } else false
+        } catch (_: Exception) { false }
+    }
+    fun takeScreenshot(): Boolean {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            } else false
+        } catch (_: Exception) { false }
+    }
 }

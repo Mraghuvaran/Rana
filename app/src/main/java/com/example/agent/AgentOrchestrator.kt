@@ -8,10 +8,14 @@ import com.example.speech.SpeechEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class PulseState {
@@ -37,7 +41,7 @@ class AgentOrchestrator(
     val taskPlanner: TaskPlanner = TaskPlanner(),
     val firewall: ActionFirewall = ActionFirewall(),
     private val appContext: Context? = null,
-    private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Main)
+    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 ) {
     private val _state = MutableStateFlow(PulseState.IDLE)
     val state: StateFlow<PulseState> = _state.asStateFlow()
@@ -151,6 +155,15 @@ class AgentOrchestrator(
             return
         }
 
+        // 1c. EMPTY PLAN: If offline and unable to plan atomic device steps, report honestly
+        if (task.plannedSteps.isEmpty()) {
+            _state.value = PulseState.IDLE
+            val msg = "I couldn't plan that action in offline mode."
+            _statusMessage.value = msg
+            speechEngine.speak(msg)
+            return
+        }
+
         // 2. SAFETY CHECK (Action Firewall)
         val firewallEval = firewall.evaluate(task)
         when (firewallEval) {
@@ -165,9 +178,13 @@ class AgentOrchestrator(
                 )
                 // Narrate concise question
                 val voicePrompt = if (task.riskLevel == RiskLevel.HIGH_RISK) {
-                    "This is a high risk purchase for ${firewallEval.payload?.take(30)}. Say confirm to authorize."
+                    val what = firewallEval.payload?.take(30)?.trim().takeIf { !it.isNullOrBlank() }
+                        ?: "this purchase"
+                    "This is a high risk action for $what. Say confirm to authorize."
                 } else {
-                    "Ready to send this message to ${task.goal.substringAfter("to ")}. Say confirm or tap below."
+                    val who = task.payloadPreview?.take(40)?.trim().takeIf { !it.isNullOrBlank() }
+                        ?: task.goal.take(60)
+                    "Ready to proceed with $who. Say confirm or tap below."
                 }
                 speechEngine.speak(voicePrompt)
             }
@@ -230,18 +247,40 @@ class AgentOrchestrator(
     }
 
     private suspend fun monitorExecution(task: AgentTask) {
-        // Collect execution engine status until terminal
-        var isFinished = false
-        while (!isFinished) {
-            delay(300)
-            val status = executionEngine.currentStatus.value
-            when (status) {
+        // Collect the engine status instead of polling: no 300ms lag, no battery spin,
+        // and the headline tracks the live step title while RUNNING.
+        val headlineJob = coroutineScope.launch {
+            executionEngine.activeStepTitle.collect { title ->
+                if (executionEngine.currentStatus.value == ExecutionStatus.RUNNING &&
+                    title.isNotBlank()
+                ) {
+                    _statusMessage.value = title
+                }
+            }
+        }
+        try {
+            // The engine sets RUNNING synchronously in start(), so first() suspends
+            // until the first terminal-adjacent state rather than returning stale CREATED.
+            val terminal = if (executionEngine.currentStatus.value == ExecutionStatus.PAUSED ||
+                executionEngine.currentStatus.value == ExecutionStatus.COMPLETED ||
+                executionEngine.currentStatus.value == ExecutionStatus.FAILED ||
+                executionEngine.currentStatus.value == ExecutionStatus.CANCELLED
+            ) {
+                executionEngine.currentStatus.value
+            } else {
+                executionEngine.currentStatus.first {
+                    it == ExecutionStatus.PAUSED || it == ExecutionStatus.COMPLETED ||
+                        it == ExecutionStatus.FAILED || it == ExecutionStatus.CANCELLED
+                }
+            }
+            when (terminal) {
                 ExecutionStatus.PAUSED -> {
                     if (task.id in authorizedTaskIds) {
                         // Authorised at the gate already — this is the plan's own
                         // FIREWALL CHECK step echoing the same permission back.
                         executionEngine.resumeAfterConfirmation(activeExecutionHandle ?: return)
-                        continue
+                        monitorExecution(task)
+                        return
                     }
                     _state.value = PulseState.CONFIRMATION_REQUIRED
                     _statusMessage.value = "Confirmation Required"
@@ -255,9 +294,15 @@ class AgentOrchestrator(
                     return // Wait for user interaction
                 }
                 ExecutionStatus.COMPLETED -> {
-                    isFinished = true
                     _state.value = PulseState.SUCCESS
                     _statusMessage.value = "Done"
+                    // Feed step details back so follow-ups ("open it", "scroll more")
+                    // have something to refer to.
+                    try {
+                        val details = executionEngine.currentSteps.value.mapNotNull { it.detail }
+                            .filter { it.isNotBlank() }.take(10)
+                        taskPlanner.recordResults(details)
+                    } catch (_: Exception) { }
                     // Only speak what we know: the planner's own summary, if it gave
                     // one, otherwise a plain acknowledgement. The old per-app lines
                     // ("Order placed successfully", "Rahul has been notified")
@@ -274,7 +319,6 @@ class AgentOrchestrator(
                     }
                 }
                 ExecutionStatus.FAILED -> {
-                    isFinished = true
                     _state.value = PulseState.ERROR
                     // The engine records the real reason in activeStepTitle
                     // ("Execution failed: <reason>"). Surface it instead of a
@@ -286,7 +330,6 @@ class AgentOrchestrator(
                     speechEngine.speak("Sorry. $reason.")
                 }
                 ExecutionStatus.CANCELLED -> {
-                    isFinished = true
                     _state.value = PulseState.IDLE
                     _statusMessage.value = "Stopped"
                 }
@@ -294,6 +337,8 @@ class AgentOrchestrator(
                     _statusMessage.value = executionEngine.activeStepTitle.value
                 }
             }
+        } finally {
+            headlineJob.cancel()
         }
     }
 
@@ -312,6 +357,13 @@ class AgentOrchestrator(
             _statusMessage.value = "Ready"
             _confirmationPrompt.value = null
         }
+    }
+
+    /** Cancels the owned scope. Call from the host Activity's onDestroy. */
+    fun destroy() {
+        orchestratorJob?.cancel()
+        orchestratorJob = null
+        coroutineScope.cancel()
     }
 
     /**
@@ -341,7 +393,7 @@ class AgentOrchestrator(
 
         /** Whole words only: "Send Sarah…" is not an answer to "do you confirm?". */
         val AUTHORIZATION = Regex(
-            "\\b(yes|yeah|yep|yup|confirm|confirmed|okay|ok|proceed|approve|authorized|authorize|send|go ahead|do it|buy it|buy)\\b",
+            "\\b(yes|yeah|yep|yup|confirm|confirmed|okay|ok|proceed|approve|authorized|authorize|go ahead|do it)\\b",
             RegexOption.IGNORE_CASE
         )
     }

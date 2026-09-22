@@ -5,8 +5,6 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -52,8 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,19 +69,20 @@ import com.example.assistant.AssistantRoleManager
 import com.example.mobilerun.StepState
 import com.example.speech.GeminiLiveSpeechEngine
 import com.example.speech.GeminiVoice
+import com.example.ui.theme.AuroraAmber
+import com.example.ui.theme.AuroraCoral
 import com.example.ui.theme.AuroraVoice
 import com.example.ui.theme.LocalAurora
 import com.example.ui.theme.auroraDisplay
 import com.example.ui.theme.auroraLabel
+import java.util.Calendar
 
 /**
- * The Pulse Aurora console.
+ * The Pulse Aurora single-screen console.
  *
- * One dark canvas, cream type, and a single saturated object — the orb — which *is*
- * the state machine. Everything else is telemetry: mono, uppercase, quiet.
- *
- * No model identity appears anywhere on this surface. The product describes what it
- * can do, never which model is doing it.
+ * Implements the single-screen viewport layout from design/pulse-aurora-design.html.
+ * Four states (Idle, Listening, Firewall, Execution), drawn with cream typography,
+ * near-black ink surface, and an aurora orb that is the state machine.
  */
 @Composable
 fun PulseScreen(
@@ -109,7 +108,6 @@ fun PulseScreen(
 
     val liveSpeechEngine = orchestrator.speechEngine as? GeminiLiveSpeechEngine
     val selectedVoice = liveSpeechEngine?.selectedVoice?.collectAsState()?.value ?: GeminiVoice.PUCK
-    val isLiveVoiceActive = liveSpeechEngine?.isLiveGeminiVoiceActive?.collectAsState()?.value ?: false
     val isModelSpeaking = liveSpeechEngine?.liveClient?.isModelSpeaking?.collectAsState()?.value
         ?: liveSpeechEngine?.isSpeaking?.collectAsState()?.value
         ?: false
@@ -120,23 +118,29 @@ fun PulseScreen(
     var isAccessibilityGranted by remember {
         mutableStateOf(PulseAccessibilityService.isAccessibilityEnabled(context))
     }
+    var isMicGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
     var isStrictMode by remember { mutableStateOf(orchestrator.firewall.strictMode) }
 
-    // Both grants are handed out by system Settings on another screen. Reading them once
-    // at composition meant coming back from that screen still showed "Finish setup" forever.
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 isDefaultAssistant = roleManager.isDefaultAssistant()
                 isAccessibilityGranted = PulseAccessibilityService.isAccessibilityEnabled(context)
+                isMicGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Warm when you speak, cool when Pulse speaks — the two-voice axis of the orb.
     val voice = if (isModelSpeaking) AuroraVoice.MODEL else AuroraVoice.USER
 
     val completedSteps = executionSteps.count { it.state == StepState.COMPLETED }
@@ -146,16 +150,13 @@ fun PulseScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        isMicGranted = granted
         if (granted) orchestrator.startListening()
     }
 
     LaunchedEffect(Unit) {
         if (autoStartListening) {
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) orchestrator.startListening()
+            if (isMicGranted) orchestrator.startListening()
             else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -166,11 +167,7 @@ fun PulseScreen(
         } else if (state == PulseState.EXECUTING) {
             orchestrator.stopCurrentTask()
         } else {
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) orchestrator.startListening()
+            if (isMicGranted) orchestrator.startListening()
             else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -188,150 +185,147 @@ fun PulseScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 22.dp)
+                .padding(horizontal = 18.dp, vertical = 8.dp)
                 .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Spacer(Modifier.height(10.dp))
+            // 1. TOP CONSOLE HEADER
             ConsoleHeader(
                 state = state,
+                statusMessage = statusMessage,
+                voiceName = selectedVoice.name.lowercase().replaceFirstChar { it.uppercase() },
+                completedSteps = completedSteps,
+                totalSteps = executionSteps.size,
                 onOpenSettings = { showSettingsDialog = true }
             )
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(10.dp))
 
-            AuroraOrb(
-                state = state,
-                audioLevel = audioLevel,
-                voice = voice,
-                diameter = 236.dp,
-                stepProgress = stepProgress
-            )
-
-            Spacer(Modifier.height(20.dp))
-
-            // The agent speaking to you — serif, so it reads as a voice rather than a readout.
-            Text(
-                text = statusMessage,
-                style = auroraDisplay(27),
-                color = au.textPrimary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("pulse_status_text")
-            )
-
-            val activeTranscript = when {
-                partialTranscript.isNotBlank() -> partialTranscript
-                transcript.isNotBlank() -> transcript
-                else -> null
-            }
-            if (activeTranscript != null) {
+            // 2. ACCESS RAIL (compact 3-button status strip)
+            if (state == PulseState.IDLE) {
+                AccessRail(
+                    isMicGranted = isMicGranted,
+                    onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                    isAssistGranted = isDefaultAssistant,
+                    onRequestAssist = {
+                        context.startActivity(roleManager.createSetDefaultAssistantIntent())
+                        isDefaultAssistant = roleManager.isDefaultAssistant()
+                    },
+                    isA11yGranted = isAccessibilityGranted,
+                    onRequestA11y = { PulseAccessibilityService.openAccessibilitySettings(context) }
+                )
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "“$activeTranscript”",
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = au.textSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("pulse_transcript_text")
-                )
-            } else if (state == PulseState.IDLE) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Hold your power button, or tap the orb and speak.",
-                    style = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, lineHeight = 19.sp),
-                    color = au.textMuted,
-                    textAlign = TextAlign.Center
-                )
             }
 
-            Spacer(Modifier.height(22.dp))
-
-            CapabilityStrip(
-                isLiveVoiceActive = isLiveVoiceActive,
-                voiceDescription = selectedVoice.description,
-                continuousDialogue = continuousDialogue,
-                onToggleContinuous = { orchestrator.toggleContinuousDialogue() },
-                onOpenSettings = { showSettingsDialog = true }
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            SetupAssistantCard(
-                isDefaultAssistant = isDefaultAssistant,
-                onSetDefaultAssistant = {
-                    context.startActivity(roleManager.createSetDefaultAssistantIntent())
-                    isDefaultAssistant = roleManager.isDefaultAssistant()
-                },
-                onOpenSettings = {
-                    context.startActivity(roleManager.createDeviceSettingsIntent())
-                },
-                isAccessibilityActive = isAccessibilityGranted,
-                onOpenAccessibilitySettings = {
-                    PulseAccessibilityService.openAccessibilitySettings(context)
-                }
-            )
-
-            AnimatedVisibility(
-                visible = state == PulseState.CONFIRMATION_REQUIRED && confirmationPrompt != null,
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(120))
+            // 3. DYNAMIC CENTER STAGE (adapts cleanly to state)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Column {
-                    Spacer(Modifier.height(14.dp))
-                    confirmationPrompt?.let { prompt ->
-                        ConfirmationSheet(
-                            prompt = prompt,
+                when (state) {
+                    PulseState.IDLE -> {
+                        IdleCenterStage(
+                            voice = voice,
+                            isStrictMode = isStrictMode,
+                            continuousDialogue = continuousDialogue,
+                            onSelectPrompt = { prompt ->
+                                textInput = prompt
+                                orchestrator.submitPrompt(prompt)
+                            }
+                        )
+                    }
+
+                    PulseState.LISTENING -> {
+                        ListeningCenterStage(
+                            audioLevel = audioLevel,
+                            voice = voice,
+                            transcript = transcript,
+                            partialTranscript = partialTranscript,
+                            continuousDialogue = continuousDialogue,
+                            onToggleContinuous = { orchestrator.toggleContinuousDialogue() },
+                            voiceName = selectedVoice.name.lowercase().replaceFirstChar { it.uppercase() },
+                            onVoiceClick = { showSettingsDialog = true },
+                            isStrictMode = isStrictMode,
+                            onToggleStrictMode = {
+                                val next = !isStrictMode
+                                isStrictMode = next
+                                orchestrator.firewall.strictMode = next
+                                com.example.agent.ActionFirewall.saveStrictMode(context, next)
+                            }
+                        )
+                    }
+
+                    PulseState.CONFIRMATION_REQUIRED -> {
+                        ConfirmationCenterStage(
+                            prompt = confirmationPrompt,
+                            voice = voice,
                             onConfirm = { orchestrator.confirmAction() },
                             onCancel = { orchestrator.cancelAction() }
                         )
                     }
+
+                    PulseState.EXECUTING, PulseState.SUCCESS, PulseState.ERROR -> {
+                        ExecutionCenterStage(
+                            state = state,
+                            statusMessage = statusMessage,
+                            voice = voice,
+                            executionSteps = executionSteps,
+                            stepProgress = stepProgress,
+                            onStopTask = { orchestrator.stopCurrentTask() }
+                        )
+                    }
+
+                    else -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            AuroraOrb(
+                                state = state,
+                                voice = voice,
+                                diameter = 110.dp,
+                                stepProgress = stepProgress
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = statusMessage,
+                                style = auroraDisplay(22),
+                                color = au.textPrimary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
             }
 
-            AnimatedVisibility(
-                visible = (state == PulseState.EXECUTING || state == PulseState.SUCCESS ||
-                        state == PulseState.ERROR || state == PulseState.CONFIRMATION_REQUIRED) &&
-                        executionSteps.isNotEmpty(),
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(120))
-            ) {
-                Column {
-                    Spacer(Modifier.height(14.dp))
-                    ExecutionTimeline(
-                        steps = executionSteps,
-                        onStopTask = { orchestrator.stopCurrentTask() }
+            Spacer(Modifier.height(10.dp))
+
+            // 4. BOTTOM CONSOLE BAR
+            when (state) {
+                PulseState.LISTENING -> {
+                    TapToStopBar(onStop = { orchestrator.speechEngine.stopListening() })
+                }
+                PulseState.EXECUTING -> {
+                    StopTaskBar(onStop = { orchestrator.stopCurrentTask() })
+                }
+                else -> {
+                    CommandBar(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        state = state,
+                        onMicClicked = onMicClicked,
+                        onSubmit = {
+                            if (textInput.isNotBlank()) {
+                                keyboardController?.hide()
+                                orchestrator.submitPrompt(textInput)
+                            }
+                        }
                     )
                 }
             }
-
-            Spacer(Modifier.height(18.dp))
-
-            DemoTaskPresets(
-                onSelectPrompt = { prompt ->
-                    textInput = prompt
-                    orchestrator.submitPrompt(prompt)
-                }
-            )
-
-            Spacer(Modifier.height(18.dp))
-
-            CommandBar(
-                value = textInput,
-                onValueChange = { textInput = it },
-                state = state,
-                onMicClicked = onMicClicked,
-                onSubmit = {
-                    if (textInput.isNotBlank()) {
-                        keyboardController?.hide()
-                        orchestrator.submitPrompt(textInput)
-                    }
-                }
-            )
-
-            Spacer(Modifier.height(30.dp))
         }
     }
 
@@ -343,6 +337,9 @@ fun PulseScreen(
             onStrictModeChanged = {
                 isStrictMode = it
                 orchestrator.firewall.strictMode = it
+                try {
+                    com.example.agent.ActionFirewall.saveStrictMode(context, it)
+                } catch (_: Exception) { }
             },
             isDefaultAssistant = isDefaultAssistant,
             onSetDefaultAssistant = {
@@ -358,37 +355,56 @@ fun PulseScreen(
     }
 }
 
-/** Identity, state, and settings. Deliberately sparse. */
+/** Header row: Editorial serif title + Pill status + Settings */
 @Composable
 private fun ConsoleHeader(
     state: PulseState,
+    statusMessage: String,
+    voiceName: String,
+    completedSteps: Int,
+    totalSteps: Int,
     onOpenSettings: () -> Unit
 ) {
     val au = LocalAurora.current
+
+    val (headerTitle, headerSub) = when (state) {
+        PulseState.IDLE -> "Pulse" to "Autonomous phone operator"
+        PulseState.LISTENING -> "Listening" to "Voice · $voiceName"
+        PulseState.CONFIRMATION_REQUIRED -> "Authorisation" to "Action requires review"
+        PulseState.EXECUTING -> (statusMessage.ifBlank { "Running plan" }) to "Step ${completedSteps + 1} of ${totalSteps.coerceAtLeast(1)}"
+        PulseState.SUCCESS -> "Completed" to statusMessage
+        PulseState.ERROR -> "Attention" to statusMessage
+        PulseState.THINKING -> "Planning" to "Computing execution plan…"
+    }
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
             Text(
-                text = "Pulse",
-                style = auroraDisplay(30),
-                color = au.textPrimary
+                text = headerTitle,
+                style = auroraDisplay(22),
+                color = au.textPrimary,
+                lineHeight = 26.sp
             )
+            Spacer(Modifier.height(2.dp))
             Text(
-                text = "ANDROID AGENT",
-                style = auroraLabel(9),
+                text = headerSub,
+                fontSize = 11.5.sp,
                 color = au.textMuted
             )
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatePill(state)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(au.surface)
                     .border(1.dp, au.border, CircleShape)
@@ -400,121 +416,401 @@ private fun ConsoleHeader(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Settings",
                     tint = au.textSecondary,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
     }
 }
 
-/** Mono, uppercase, with a signal dot. The state word is machine reporting. */
+/** Status pill with glowing LED indicator */
 @Composable
 private fun StatePill(state: PulseState) {
     val au = LocalAurora.current
-    val signal = when (state) {
-        PulseState.IDLE -> au.textMuted
-        PulseState.LISTENING -> au.caution
-        PulseState.THINKING -> au.textSecondary
-        PulseState.EXECUTING -> au.safe
-        PulseState.CONFIRMATION_REQUIRED -> au.caution
-        PulseState.SUCCESS -> au.safe
-        PulseState.ERROR -> au.danger
+    val (dotColor, text) = when (state) {
+        PulseState.IDLE -> au.sky to "READY"
+        PulseState.LISTENING -> au.caution to "LIVE"
+        PulseState.THINKING -> au.caution to "THINK"
+        PulseState.EXECUTING -> au.caution to "RUNNING"
+        PulseState.CONFIRMATION_REQUIRED -> au.danger to "GATE"
+        PulseState.SUCCESS -> au.safe to "DONE"
+        PulseState.ERROR -> au.danger to "ATTENTION"
     }
-    val word = when (state) {
-        PulseState.IDLE -> "READY"
-        PulseState.LISTENING -> "LISTENING"
-        PulseState.THINKING -> "THINKING"
-        PulseState.EXECUTING -> "RUNNING"
-        PulseState.CONFIRMATION_REQUIRED -> "REVIEW"
-        PulseState.SUCCESS -> "DONE"
-        PulseState.ERROR -> "ATTENTION"
-    }
+
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(100.dp))
             .background(au.surface)
-            .border(1.dp, au.border, RoundedCornerShape(50))
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .border(1.dp, au.border, RoundedCornerShape(100.dp))
+            .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(signal)
+                .background(dotColor)
         )
-        Spacer(Modifier.width(7.dp))
-        Text(text = word, style = auroraLabel(9), color = au.textPrimary)
+        Spacer(Modifier.width(6.dp))
+        Text(text = text, style = auroraLabel(8), color = au.textSecondary)
     }
 }
 
-/**
- * Capability, never model identity.
- *
- * The voice is described by what it sounds like rather than by its internal name, and
- * the engine line reports availability rather than a vendor model string.
- */
+/** Access Rail: Minimal status indicator when granted, warning pills when missing */
 @Composable
-private fun CapabilityStrip(
-    isLiveVoiceActive: Boolean,
-    voiceDescription: String,
-    continuousDialogue: Boolean,
-    onToggleContinuous: () -> Unit,
-    onOpenSettings: () -> Unit
+private fun AccessRail(
+    isMicGranted: Boolean,
+    onRequestMic: () -> Unit,
+    isAssistGranted: Boolean,
+    onRequestAssist: () -> Unit,
+    isA11yGranted: Boolean,
+    onRequestA11y: () -> Unit
 ) {
     val au = LocalAurora.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(au.surface)
-            .border(1.dp, au.border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    val allGranted = isMicGranted && isAssistGranted && isA11yGranted
+
+    if (allGranted) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable { onOpenSettings() }
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(100.dp))
+                .background(au.surface.copy(alpha = 0.5f))
+                .border(1.dp, au.border.copy(alpha = 0.5f), RoundedCornerShape(100.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(5.dp)
                     .clip(CircleShape)
-                    .background(if (isLiveVoiceActive) au.safe else au.textMuted)
+                    .background(au.safe)
             )
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(7.dp))
             Text(
-                text = "LIVE VOICE · ${voiceDescription.uppercase()}",
-                style = auroraLabel(9),
-                color = if (isLiveVoiceActive) au.textSecondary else au.textMuted
+                text = "ALL CONTROLS ACTIVE · MIC, ASSIST & A11Y READY",
+                style = auroraLabel(8),
+                color = au.textMuted
             )
         }
-
-        val toggleAlpha by animateFloatAsState(
-            targetValue = if (continuousDialogue) 1f else 0.55f,
-            animationSpec = tween(200),
-            label = "handsFree"
-        )
+    } else {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (continuousDialogue) au.raised else Color.Transparent)
-                .clickable { onToggleContinuous() }
-                .padding(horizontal = 9.dp, vertical = 4.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = if (continuousDialogue) "HANDS-FREE ON" else "HANDS-FREE OFF",
-                style = auroraLabel(9),
-                color = if (continuousDialogue) au.textPrimary else au.textMuted,
-                modifier = Modifier.alpha(toggleAlpha)
+            if (!isMicGranted) {
+                AccessCell(
+                    label = "GRANT MIC",
+                    dotColor = au.caution,
+                    onClick = onRequestMic,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (!isAssistGranted) {
+                AccessCell(
+                    label = "SET ASSISTANT",
+                    dotColor = au.caution,
+                    onClick = onRequestAssist,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (!isA11yGranted) {
+                AccessCell(
+                    label = "ENABLE A11Y",
+                    dotColor = au.caution,
+                    onClick = onRequestA11y,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccessCell(
+    label: String,
+    dotColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val au = LocalAurora.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(100.dp))
+            .background(au.surface)
+            .border(1.dp, au.border, RoundedCornerShape(100.dp))
+            .clickable { onClick() }
+            .padding(vertical = 7.dp, horizontal = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(text = label, style = auroraLabel(8), color = au.textSecondary)
+    }
+}
+
+/** Center Stage when IDLE: Hero Orb with breathing room + Sleek Suggestions */
+@Composable
+private fun IdleCenterStage(
+    voice: AuroraVoice,
+    isStrictMode: Boolean,
+    continuousDialogue: Boolean,
+    onSelectPrompt: (String) -> Unit
+) {
+    val au = LocalAurora.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(16.dp))
+        AuroraOrb(
+            state = PulseState.IDLE,
+            voice = voice,
+            diameter = 136.dp
+        )
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = "Tap to speak, or hold side key",
+            fontSize = 14.sp,
+            color = au.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "${if (isStrictMode) "Strict mode" else "Smart firewall"} · ${if (continuousDialogue) "Continuous talk" else "Single turn"}",
+            style = auroraLabel(8),
+            color = au.textMuted,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(20.dp))
+        DemoTaskPresets(onSelectPrompt = onSelectPrompt)
+    }
+}
+
+/** Center Stage when LISTENING: 152dp Orb with RMS lobes + clean live caption + quick chips */
+@Composable
+private fun ListeningCenterStage(
+    audioLevel: Float,
+    voice: AuroraVoice,
+    transcript: String,
+    partialTranscript: String,
+    continuousDialogue: Boolean,
+    onToggleContinuous: () -> Unit,
+    voiceName: String,
+    onVoiceClick: () -> Unit,
+    isStrictMode: Boolean,
+    onToggleStrictMode: () -> Unit
+) {
+    val au = LocalAurora.current
+    val activeText = when {
+        partialTranscript.isNotBlank() -> partialTranscript
+        transcript.isNotBlank() -> transcript
+        else -> "Listening for command…"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(8.dp))
+        AuroraOrb(
+            state = PulseState.LISTENING,
+            audioLevel = audioLevel,
+            voice = voice,
+            diameter = 152.dp
+        )
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = "“$activeText”",
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            color = au.textPrimary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .testTag("pulse_transcript_text")
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                text = if (continuousDialogue) "TALK BACK ON" else "TALK BACK OFF",
+                isActive = continuousDialogue,
+                onClick = onToggleContinuous
+            )
+            FilterChip(
+                text = voiceName.uppercase(),
+                isActive = true,
+                onClick = onVoiceClick
+            )
+            FilterChip(
+                text = if (isStrictMode) "STRICT" else "SMART",
+                isActive = isStrictMode,
+                onClick = onToggleStrictMode
             )
         }
     }
 }
 
-/** The one place you type. Reads as a slab, not a form field. */
+/** Center Stage when CONFIRMATION_REQUIRED: Manifest + Compact Orb + Cancel/Confirm chips */
+@Composable
+private fun ConfirmationCenterStage(
+    prompt: com.example.agent.ConfirmationPrompt?,
+    voice: AuroraVoice,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val au = LocalAurora.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (prompt != null) {
+            ConfirmationSheet(
+                prompt = prompt,
+                onConfirm = onConfirm,
+                onCancel = onCancel
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        AuroraOrb(
+            state = PulseState.CONFIRMATION_REQUIRED,
+            voice = voice,
+            diameter = 74.dp
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "“This action requires review. Say confirm or hold to authorise.”",
+            fontSize = 11.5.sp,
+            color = au.textMuted,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(text = "SAY “CANCEL”", isActive = false, onClick = onCancel)
+            FilterChip(text = "SAY “CONFIRM”", isActive = true, onClick = onConfirm)
+        }
+    }
+}
+
+/** Center Stage when EXECUTING / SUCCESS / ERROR: Festival Lineup Schedule */
+@Composable
+private fun ExecutionCenterStage(
+    state: PulseState,
+    statusMessage: String,
+    voice: AuroraVoice,
+    executionSteps: List<com.example.mobilerun.ExecutionStep>,
+    stepProgress: Float,
+    onStopTask: () -> Unit
+) {
+    val au = LocalAurora.current
+    if (executionSteps.isNotEmpty()) {
+        ExecutionTimeline(
+            steps = executionSteps,
+            onStopTask = onStopTask
+        )
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AuroraOrb(
+                state = state,
+                voice = voice,
+                diameter = 110.dp,
+                stepProgress = stepProgress
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = statusMessage,
+                style = auroraDisplay(20),
+                color = au.textPrimary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("pulse_status_text")
+            )
+        }
+    }
+}
+
+/** Filter / Action Chip styled per design spec */
+@Composable
+private fun FilterChip(
+    text: String,
+    isActive: Boolean,
+    onClick: () -> Unit
+) {
+    val au = LocalAurora.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isActive) au.raised else au.surface)
+            .border(1.dp, if (isActive) au.sky else au.border, RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = text,
+            style = auroraLabel(8),
+            color = if (isActive) au.sky else au.textSecondary
+        )
+    }
+}
+
+/** Tap to Stop Console button */
+@Composable
+private fun TapToStopBar(onStop: () -> Unit) {
+    val au = LocalAurora.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(au.surface)
+            .border(1.dp, au.border, RoundedCornerShape(12.dp))
+            .clickable { onStop() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "TAP TO STOP",
+            style = auroraLabel(9),
+            color = au.textSecondary,
+            letterSpacing = 0.16.sp
+        )
+    }
+}
+
+/** Stop Task Console button */
+@Composable
+private fun StopTaskBar(onStop: () -> Unit) {
+    val au = LocalAurora.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(au.surface)
+            .border(1.dp, au.danger.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .clickable { onStop() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "STOP TASK",
+            style = auroraLabel(9),
+            color = au.danger,
+            letterSpacing = 0.16.sp
+        )
+    }
+}
+
+/** Command Bar: Input field + Send + Gradient mic FAB */
 @Composable
 private fun CommandBar(
     value: String,
@@ -527,10 +823,10 @@ private fun CommandBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(28.dp))
             .background(au.surface)
-            .border(1.dp, au.border, RoundedCornerShape(18.dp))
-            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            .border(1.dp, au.border, RoundedCornerShape(28.dp))
+            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         TextField(
@@ -538,8 +834,8 @@ private fun CommandBar(
             onValueChange = onValueChange,
             placeholder = {
                 Text(
-                    text = "Tell your phone what to do…",
-                    fontSize = 13.5.sp,
+                    text = "Ask anything or type a command…",
+                    fontSize = 13.sp,
                     color = au.textMuted
                 )
             },
@@ -565,21 +861,25 @@ private fun CommandBar(
         if (value.isNotBlank()) {
             IconButton(
                 onClick = onSubmit,
-                modifier = Modifier.testTag("send_prompt_button")
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("send_prompt_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Execute command",
-                    tint = au.textPrimary
+                    tint = au.textPrimary,
+                    modifier = Modifier.size(16.dp)
                 )
             }
+            Spacer(Modifier.width(4.dp))
         }
 
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(38.dp)
                 .clip(CircleShape)
-                .background(if (state == PulseState.LISTENING) au.caution else au.raised)
+                .background(Brush.linearGradient(listOf(AuroraAmber, AuroraCoral)))
                 .clickable { onMicClicked() }
                 .testTag("pulse_mic_fab"),
             contentAlignment = Alignment.Center
@@ -590,8 +890,8 @@ private fun CommandBar(
                     else -> Icons.Default.Mic
                 },
                 contentDescription = "Voice activation",
-                tint = if (state == PulseState.LISTENING) Color.Black else au.textPrimary,
-                modifier = Modifier.size(21.dp)
+                tint = Color(0xFF14171E),
+                modifier = Modifier.size(16.dp)
             )
         }
     }

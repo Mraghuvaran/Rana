@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,7 +80,8 @@ fun SetupAssistantCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { isExpanded = !isExpanded },
+                .defaultMinSize(minHeight = AuroraDimens.TouchTarget)
+                .clickable(role = Role.Button) { isExpanded = !isExpanded },
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -153,10 +156,11 @@ fun SetupAssistantCard(
 
                 Row(
                     modifier = Modifier
+                        .defaultMinSize(minHeight = AuroraDimens.TouchTarget)
                         .clip(RoundedCornerShape(10.dp))
                         .background(au.raised)
                         .border(1.dp, au.border, RoundedCornerShape(10.dp))
-                        .clickable { onOpenSettings() }
+                        .clickable(role = Role.Button) { onOpenSettings() }
                         .padding(horizontal = 12.dp, vertical = 9.dp)
                         .testTag("open_system_settings_button")
                 ) {
@@ -172,7 +176,7 @@ fun SetupAssistantCard(
 
                 Text(
                     text = "HOW TO SET IT PER DEVICE",
-                    style = auroraLabel(9),
+                    style = auroraLabel(AuroraDimens.TelemetrySp),
                     color = au.textMuted
                 )
                 Spacer(Modifier.height(8.dp))
@@ -228,10 +232,11 @@ private fun RailRow(
             Spacer(Modifier.width(10.dp))
             Box(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraDimens.TouchTarget)
                     .clip(RoundedCornerShape(10.dp))
                     .background(au.raised)
                     .border(1.dp, au.border, RoundedCornerShape(10.dp))
-                    .clickable { onAction() }
+                    .clickable(role = Role.Button) { onAction() }
                     .testTag(actionTag)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {

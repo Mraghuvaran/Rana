@@ -1,6 +1,7 @@
 package com.example.mobilerun
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,9 +9,11 @@ import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import com.example.accessibility.PulseAccessibilityService
+import com.example.agent.visual.VisualVerifier
 import kotlinx.coroutines.delay
 
 object MobileActionExecutor {
@@ -36,7 +39,7 @@ object MobileActionExecutor {
     private val APP_ALIASES = mapOf(
         "phone" to listOf("com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer"),
         "dialer" to listOf("com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer"),
-        "youtube" to listOf(YOUTUBE_PKG),
+        "youtube" to listOf(YOUTUBE_PKG, "app.revanced.android.youtube", "app.revanced.android.youtube.notroot"),
         "whatsapp" to listOf(WHATSAPP_PKG),
         "maps" to listOf("com.google.android.apps.maps"),
         "settings" to listOf("com.android.settings"),
@@ -45,16 +48,33 @@ object MobileActionExecutor {
         "gmail" to listOf("com.google.android.gm"),
         "mail" to listOf("com.google.android.gm"),
         "email" to listOf("com.google.android.gm"),
-        "camera" to listOf("com.android.camera", "com.google.android.GoogleCamera", "com.samsung.android.camera"),
-        "clock" to listOf("com.google.android.deskclock", "com.android.deskclock", "com.samsung.android.app.clockpack"),
+        "camera" to listOf("com.android.camera", "com.google.android.GoogleCamera", "com.samsung.android.camera", "com.sec.android.app.camera"),
+        "clock" to listOf("com.google.android.deskclock", "com.android.deskclock", "com.samsung.android.app.clockpack", "com.sec.android.app.clockpackage"),
         "spotify" to listOf("com.spotify.music"),
         "chrome" to listOf("com.android.chrome"),
         "browser" to listOf("com.android.chrome"),
         "photos" to listOf("com.google.android.apps.photos"),
         "gallery" to listOf("com.google.android.apps.photos", "com.samsung.android.gallery3d"),
         "calendar" to listOf("com.google.android.calendar", "com.samsung.android.calendar"),
-        "calculator" to listOf("com.google.android.calculator", "com.android.calculator2"),
-        "contacts" to listOf("com.android.contacts", "com.google.android.contacts", "com.samsung.android.app.contacts")
+        "calculator" to listOf("com.google.android.calculator", "com.android.calculator2", "com.sec.android.app.popupcalculator"),
+        "contacts" to listOf("com.android.contacts", "com.google.android.contacts", "com.samsung.android.app.contacts"),
+        "telegram" to listOf("org.telegram.messenger", "org.telegram.messenger.web"),
+        "instagram" to listOf("com.instagram.android"),
+        "twitter" to listOf("com.twitter.android"),
+        "x" to listOf("com.twitter.android"),
+        "swiggy" to listOf("in.swiggy.android"),
+        "zomato" to listOf("com.application.zomato"),
+        "uber" to listOf("com.ubercab"),
+        "ola" to listOf("com.olacabs.customer"),
+        "amazon" to listOf("in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping"),
+        "flipkart" to listOf("com.flipkart.android"),
+        "netflix" to listOf("com.netflix.mediaclient"),
+        "files" to listOf("com.google.android.apps.nbu.files", "com.sec.android.app.myfiles", "com.android.documentsui"),
+        "notes" to listOf("com.google.android.keep", "com.samsung.android.app.notes"),
+        "keep" to listOf("com.google.android.keep"),
+        "recorder" to listOf("com.google.android.apps.recorder", "com.sec.android.app.voicenote"),
+        "store" to listOf("com.android.vending"),
+        "play store" to listOf("com.android.vending")
     )
 
     suspend fun executeStepAction(
@@ -66,11 +86,20 @@ object MobileActionExecutor {
         val service = PulseAccessibilityService.instance.value
         val lowerStep = stepTitle.lowercase()
 
-        // 1. Phone call. Resolves the spoken name against the real contact list
-        //    before dialing, and refuses to dial when the name cannot be resolved.
-        if ((lowerStep.contains("dial") || lowerStep.contains("call")) && context != null) {
-            return placeCall(context, payloadPreview, targetApp)
-        }
+        val isGuiAction = lowerStep.startsWith("tap:") || lowerStep.startsWith("tap ") ||
+            lowerStep.startsWith("click:") || lowerStep.startsWith("click ") ||
+            lowerStep.startsWith("type:") || lowerStep.startsWith("type ") ||
+            lowerStep.startsWith("scroll") || lowerStep.startsWith("swipe") ||
+            lowerStep.startsWith("press back") || lowerStep.startsWith("press home")
+
+        if (!isGuiAction) {
+            // 1. Phone call. Resolves the spoken name against the real contact list
+            //    before dialing, and refuses to dial when the name cannot be resolved.
+            //    The step text is passed too: an LLM-planned "Call Mom" carries the
+            //    callee in the step even when the task payload is empty.
+            if ((lowerStep.contains("dial") || lowerStep.contains("call")) && context != null) {
+                return placeCall(context, stepTitle, payloadPreview, targetApp)
+            }
 
         // 2. Hardware Toggles (Flashlight). The requested direction wins over the
         //    cached toggle: "turn on" means on even if our last write said on already.
@@ -266,6 +295,31 @@ object MobileActionExecutor {
             return handleSettingsOrPermission(context, stepTitle, lowerStep)
         }
 
+        // 3n. Turn-by-turn navigation. One deep link starts real navigation; the
+        //     old path typed the destination into the Maps search box and hoped a
+        //     "Navigate" button would be on screen to tap. "Tap Navigate" steps
+        //     from older plans do NOT match here (they start with "tap") and still
+        //     fall through to the on-screen path.
+        if ((lowerStep.startsWith("navigate") || lowerStep.startsWith("navigation") ||
+                lowerStep.startsWith("start navigation")) && context != null
+        ) {
+            return startNavigation(context, stepTitle, payloadPreview)
+        }
+
+        // 3o. Camera still capture. The agent opens the camera already in photo
+        //     mode; the shutter itself stays with the human. Requires a capture
+        //     verb so "Open Photos" (the gallery) never lands here.
+        if ((lowerStep.contains("take") || lowerStep.contains("snap") ||
+                lowerStep.contains("shoot") || lowerStep.contains("capture")) &&
+            (lowerStep.contains("photo") || lowerStep.contains("picture") ||
+                lowerStep.contains("selfie")) && context != null
+        ) {
+            return openCameraForPhoto(
+                context,
+                selfie = lowerStep.contains("selfie") || lowerStep.contains("front camera")
+            )
+        }
+
         // 4. App Launching / Switching / Deep-link search
         if (isLaunchStep(lowerStep, targetApp)) {
             if (context != null) {
@@ -274,17 +328,20 @@ object MobileActionExecutor {
                         .removePrefix("Launch ").removePrefix("launch ")
                         .removePrefix("Start ").removePrefix("start ").trim()
                 if (appToLaunch.isNotBlank()) {
+                    val before = currentForegroundPackage()
                     val launched = launchAppOrIntent(context, appToLaunch, payloadPreview)
                     if (!launched) {
                         return "${FAILURE_PREFIX}no installed app matched \"$appToLaunch\""
                     }
-                    return pollForegroundReport(appToLaunch)
+                    return pollForegroundReport(appToLaunch, sincePackage = before)
                 }
             }
+        }
         }
 
         // 5. Direct On-Screen Accessibility Interaction
         if (service != null) {
+            val beforeSnapshot = VisualVerifier.captureSnapshot(service)
             val visibleNodes = service.getVisibleElements()
             Log.d(TAG, "Screen inspection found ${visibleNodes.size} visible elements")
 
@@ -293,48 +350,69 @@ object MobileActionExecutor {
                 lowerStep == "home" || lowerStep.contains("go to home screen")
             ) {
                 service.globalHome()
-                return "Pressed Home"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Pressed Home")
             }
             if (lowerStep.contains("press back") || lowerStep.contains("go back") ||
                 lowerStep == "back"
             ) {
                 service.globalBack()
-                return "Pressed Back"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Pressed Back")
             }
             if (lowerStep.contains("recent") || lowerStep.contains("overview") ||
                 lowerStep.contains("app switcher")
             ) {
                 service.globalRecents()
-                return "Opened recent apps"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Opened recent apps")
             }
             if (lowerStep.contains("notification") && (lowerStep.contains("open") || lowerStep.contains("show") || lowerStep.contains("pull"))) {
                 service.openNotifications()
-                return "Opened notifications"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Opened notifications")
             }
             if (lowerStep.contains("quick setting") || lowerStep.contains("quick panel") ||
                 lowerStep.contains("control center") || lowerStep.contains("control centre")
             ) {
                 service.openQuickSettings()
-                return "Opened quick settings"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Opened quick settings")
             }
             if (lowerStep.contains("screenshot") || lowerStep.contains("screen shot") ||
                 lowerStep.contains("capture screen")
             ) {
                 val ok = try { service.takeScreenshot() } catch (_: Exception) { false }
+                beforeSnapshot.bitmap?.recycle()
                 return if (ok) "Took a screenshot"
                 else "${FAILURE_PREFIX}the screenshot gesture was not accepted on this device"
             }
-            if (lowerStep.contains("scroll") || lowerStep.contains("swipe up") ||
-                lowerStep.contains("swipe down") || lowerStep.contains("scroll down") ||
-                lowerStep.contains("scroll up")
-            ) {
+            if (lowerStep.contains("scroll") || lowerStep.contains("swipe")) {
+                // Coordinate swipe from foundation GUI models:
+                val swipeCoordRegex = Regex("""swipe(?:\s*coordinate)?[:\s]+[\[\(]?\s*(\d+)\s*[,x]\s*(\d+)\s*[\]\)]?\s*(?:to|->)\s*[\[\(]?\s*(\d+)\s*[,x]\s*(\d+)\s*[\]\)]?""", RegexOption.IGNORE_CASE)
+                val swipeMatch = swipeCoordRegex.find(stepTitle)
+                if (swipeMatch != null) {
+                    var x1 = swipeMatch.groupValues[1].toFloat()
+                    var y1 = swipeMatch.groupValues[2].toFloat()
+                    var x2 = swipeMatch.groupValues[3].toFloat()
+                    var y2 = swipeMatch.groupValues[4].toFloat()
+                    val dm = context?.resources?.displayMetrics
+                    if (x1 <= 999f && y1 <= 999f && x2 <= 999f && y2 <= 999f && dm != null && (dm.widthPixels > 1000 || dm.heightPixels > 1000)) {
+                        x1 = (x1 / 999f) * dm.widthPixels
+                        y1 = (y1 / 999f) * dm.heightPixels
+                        x2 = (x2 / 999f) * dm.widthPixels
+                        y2 = (y2 / 999f) * dm.heightPixels
+                    }
+                    val ok = service.swipe(x1, y1, x2, y2)
+                    return if (ok) verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Swiped from (${x1.toInt()}, ${y1.toInt()}) to (${x2.toInt()}, ${y2.toInt()})")
+                    else {
+                        beforeSnapshot.bitmap?.recycle()
+                        "${FAILURE_PREFIX}could not complete swipe gesture"
+                    }
+                }
+
                 val forward = !(lowerStep.contains("scroll up") || lowerStep.contains("swipe down") ||
                     lowerStep.contains("scroll to top"))
                 repeat(if (lowerStep.contains("a lot") || lowerStep.contains("twice")) 2 else 1) {
                     service.scrollOnce(forward)
                     delay(350)
                 }
-                return if (forward) "Scrolled down" else "Scrolled up"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, if (forward) "Scrolled down" else "Scrolled up")
             }
             if (lowerStep.contains("long-press") || lowerStep.contains("long press") ||
                 lowerStep.contains("longpress") || lowerStep.contains("hold down") ||
@@ -344,14 +422,16 @@ object MobileActionExecutor {
                     .takeIf { it.isNotBlank() }
                     ?: extractTapLabel(stepTitle, lowerStep)
                 if (!label.isNullOrBlank() && service.longClickByText(label)) {
-                    return "Long-pressed \"$label\""
+                    return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Long-pressed \"$label\"")
                 }
+                beforeSnapshot.bitmap?.recycle()
                 return "${FAILURE_PREFIX}nothing labelled \"$label\" was on screen to hold"
             }
             if (lowerStep.contains("read screen") || lowerStep.contains("what's on screen") ||
                 lowerStep.contains("whats on screen") || lowerStep.contains("describe screen") ||
                 lowerStep.contains("read the screen")
             ) {
+                beforeSnapshot.bitmap?.recycle()
                 val text = try { service.getScreenTexts() } catch (_: Exception) { "" }
                 return if (text.isBlank()) {
                     "${FAILURE_PREFIX}the screen had no readable text"
@@ -361,14 +441,6 @@ object MobileActionExecutor {
             }
 
             // Text input injection into whatever field is actually editable.
-            //
-            // Matched on the work the step is doing, not on one exact phrase: the
-            // planner writes "Searching for …" and "Finding Rahul", neither of which
-            // contains the literal "search for", so those steps used to fall through
-            // and fail for no reason.
-            // Text after a colon is what this step wants typed; without one the step
-            // inherits the task payload. That distinction is what makes "Search for
-            // contact: Rahul" type the contact instead of the message body.
             val inlineText = stepTitle.substringAfter(':', "").trim().takeIf { it.isNotBlank() }
             val textToType = inlineText ?: payloadPreview
 
@@ -379,65 +451,132 @@ object MobileActionExecutor {
                     lowerStep.contains("recipient")) &&
                 !textToType.isNullOrBlank()
             ) {
-                // A collapsed search bar (Settings, Play Store, most apps) is a plain
-                // view until it is tapped: there may be no EditText in the tree yet,
-                // so this reported "no editable text field" for a field that was one
-                // tap away. Reveal it, then look again before giving up.
                 val field = service.findEditableNode() ?: run {
                     if (!service.clickByText("search")) null
-                    // Revealing navigates (Settings opens a whole SearchActivity), so
-                    // the real field arrives a beat later: poll rather than guess a delay.
                     else service.awaitEditableNode()
                 }
-                if (field == null) return "${FAILURE_PREFIX}no editable text field was on screen"
+                if (field == null) {
+                    beforeSnapshot.bitmap?.recycle()
+                    return "${FAILURE_PREFIX}no editable text field was on screen"
+                }
 
                 if (!service.focusAndInputText(field, textToType)) {
-                    // This field is a launcher, not an editor: Settings' homepage bar
-                    // takes focus but rejects ACTION_SET_TEXT. Tap it to open the real
-                    // search screen and type into whatever that reveals.
                     service.clickNode(field)
                     val editor = service.awaitEditableNode()
                     if (editor == null || !service.focusAndInputText(editor, textToType)) {
+                        beforeSnapshot.bitmap?.recycle()
                         return "${FAILURE_PREFIX}the text field refused input"
                     }
                     service.submitText(editor)
-                    return "Typed \"${textToType.take(40)}\" into the active field"
+                    return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Typed \"${textToType.take(40)}\" into the active field")
                 }
                 service.submitText(field)
-                return "Typed \"${textToType.take(40)}\" into the active field"
+                return verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Typed \"${textToType.take(40)}\" into the active field")
             }
 
             // Click / Tap execution
             if (lowerStep.contains("click") || lowerStep.contains("tap") || lowerStep.contains("select") || lowerStep.contains("send") || lowerStep.contains("press") || lowerStep.contains("open chat")) {
-                // The step names its own control first: "Tap Save" must try "Save",
-                // not whatever the task payload happens to start with. The match is
-                // case-insensitive — "Tap Create" has a capital T, and a case-sensitive
-                // substringAfter silently kept the whole line, matched nothing, and
-                // fell through to a guess that opened the wrong screen entirely.
-                // Only the step label plus one payload-derived candidate are tried:
-                // the old broad list ("Search", "Navigate", "Play", …) tapped
-                // confident wrong buttons.
+                val coordRegex = Regex("""(?:tap|click)(?:\s*coordinate)?[:\s]+[\[\(]?\s*(\d+)\s*[,x]\s*(\d+)\s*[\]\)]?""", RegexOption.IGNORE_CASE)
+                val coordMatch = coordRegex.find(stepTitle)
+                if (coordMatch != null) {
+                    var x = coordMatch.groupValues[1].toFloat()
+                    var y = coordMatch.groupValues[2].toFloat()
+                    // Absolute screen pixels by default. The only producer of "Tap: [x, y]"
+                    // in this app is the on-device planner, and it emits real element bounds
+                    // — never a normalised space. The old rule rescaled ANY pair <= 999 as if
+                    // it were normalised [0,999], which silently moved the app's own targets:
+                    // on a 1080x1920 screen the exact centre of a switch, "Tap: [916, 673]",
+                    // was executed at (990, 1293), changed nothing, and failed the run after
+                    // three attempts. A normalised producer must now say so in the step.
+                    val dm = context?.resources?.displayMetrics
+                    val normalised = lowerStep.contains("normalis") || lowerStep.contains("normaliz") ||
+                        lowerStep.contains("percent") || lowerStep.contains("%")
+                    if (normalised && x <= 999f && y <= 999f && dm != null) {
+                        x = (x / 999f) * dm.widthPixels
+                        y = (y / 999f) * dm.heightPixels
+                    }
+                    val ok = service.tap(x, y)
+                    return if (ok) verifyAndAnnotate(stepTitle, beforeSnapshot, service, "Tapped screen at coordinate (${x.toInt()}, ${y.toInt()})")
+                    else {
+                        beforeSnapshot.bitmap?.recycle()
+                        "${FAILURE_PREFIX}could not tap coordinate (${x.toInt()}, ${y.toInt()})"
+                    }
+                }
+
                 val stepLabel = extractTapLabel(stepTitle, lowerStep)
 
                 val payloadWord = payloadPreview?.split(" ")?.firstOrNull()
                     ?.trim()?.trim('.', ',', ':', '"')
                     ?.takeIf { it.length in 2..24 }
 
-                val candidates = listOfNotNull(stepLabel, payloadWord).distinct()
-                    .filter { it.length in 1..40 }
+                val candidates = mutableListOf<String>()
+                if (!stepLabel.isNullOrBlank()) {
+                    candidates.add(stepLabel)
+                    val cleanLabel = stepLabel.replace(Regex("(?<=[a-z])(?=[A-Z])"), " ")
+                    val words = cleanLabel.split(" ", "_", "-")
+                        .map { it.trim().trim('.', ',', ':') }
+                        .filter { it.length >= 2 }
+                    candidates.addAll(words)
+                    val stripped = cleanLabel
+                        .replace(Regex("(?i)\\b(?:button|btn|icon|tab|view|control)\\b"), "")
+                        .trim()
+                    if (stripped.isNotBlank() && stripped != stepLabel) {
+                        candidates.add(stripped)
+                        candidates.addAll(stripped.split(" ").filter { it.length >= 2 })
+                    }
+                    when (stepLabel.lowercase()) {
+                        "add", "create", "new", "plus" -> candidates.addAll(listOf("+", "Add", "Create", "New"))
+                        "search", "find" -> candidates.addAll(listOf("Search", "Find"))
+                        "settings", "options" -> candidates.addAll(listOf("Settings", "More options", "Options"))
+                        "close", "cancel", "dismiss" -> candidates.addAll(listOf("Cancel", "Close", "Dismiss", "Discard", "X", "✕"))
+                        "save", "done", "confirm" -> candidates.addAll(listOf("Save", "Done", "Confirm", "OK", "✓"))
+                        "send" -> candidates.addAll(listOf("Send", "Submit"))
+                    }
+                }
+                if (!payloadWord.isNullOrBlank()) candidates.add(payloadWord)
+                val finalCandidates = candidates.distinct().filter { it.isNotBlank() && it.length in 1..40 }
 
-                for (word in candidates) {
+                for (word in finalCandidates) {
                     if (service.clickByText(word)) {
-                        return "Tapped on \"$word\" on screen"
+                        val afterSnapshot = VisualVerifier.awaitSettledState(service)
+                        val verification = VisualVerifier.verifyTransition(stepTitle, beforeSnapshot, afterSnapshot)
+
+                        if (verification.isConfidentSuccess) {
+                            beforeSnapshot.bitmap?.recycle()
+                            afterSnapshot.bitmap?.recycle()
+                            return "Tapped on \"$word\" [Verified: ${verification.verificationNote}]"
+                        }
+
+                        // Accessibility click had no visual or tree change; retry with coordinate tap at center of bounds
+                        val matchNode = service.findNodesByText(word).firstOrNull()
+                        if (matchNode != null) {
+                            val rect = android.graphics.Rect()
+                            matchNode.getBoundsInScreen(rect)
+                            if (!rect.isEmpty) {
+                                Log.d(TAG, "Accessibility click had no visual change; retrying with coordinate tap at center of bounds $rect")
+                                val tapped = service.tap(rect.exactCenterX(), rect.exactCenterY())
+                                if (tapped) {
+                                    val retrySnapshot = VisualVerifier.awaitSettledState(service)
+                                    val retryVerif = VisualVerifier.verifyTransition(stepTitle, beforeSnapshot, retrySnapshot)
+                                    beforeSnapshot.bitmap?.recycle()
+                                    afterSnapshot.bitmap?.recycle()
+                                    retrySnapshot.bitmap?.recycle()
+                                    return "Tapped on \"$word\" at (${rect.centerX()}, ${rect.centerY()}) [Verified: ${retryVerif.verificationNote}]"
+                                }
+                            }
+                        }
+
+                        beforeSnapshot.bitmap?.recycle()
+                        afterSnapshot.bitmap?.recycle()
+                        return "Tapped on \"$word\" on screen (${verification.verificationNote})"
                     }
                 }
 
-                // Deliberately no blind fallback tap here. Tapping the first clickable
-                // node in traversal order hits an arbitrary control and then reported
-                // success; an honest miss is better than a confident wrong tap.
+                beforeSnapshot.bitmap?.recycle()
                 return "${FAILURE_PREFIX}none of the expected controls were on screen"
             }
 
+            beforeSnapshot.bitmap?.recycle()
             return "${FAILURE_PREFIX}screen inspected but nothing on screen matched this step"
         }
 
@@ -448,10 +587,23 @@ object MobileActionExecutor {
 
     // ------------------------------------------------------------------ calling
 
-    private fun placeCall(context: Context, contactName: String?, targetApp: String?): String {
-        val name = contactName?.trim().orEmpty().ifBlank { targetApp?.takeIf { it != "Phone" }?.trim() }
+    /**
+     * Resolves who to call, then dials. The step text is the most specific source:
+     * an LLM-planned "Call Mom" arrives with an empty or generic payload, and a
+     * payload-only lookup either failed ("no contact name was given") or searched
+     * contacts for the whole sentence. A spoken number dials directly — it needs
+     * no contact lookup and no contacts permission.
+     */
+    private fun placeCall(context: Context, stepTitle: String, payload: String?, targetApp: String?): String {
+        val name = extractCallee(stepTitle, payload, targetApp)
         if (name.isNullOrBlank()) {
             return "${FAILURE_PREFIX}no contact name was given, so there is nobody to call"
+        }
+
+        // "Dial 080 12345" / "Call 911": mostly digits means a number, not a name.
+        val dialable = name.filter { it.isDigit() || it in "+*#,;" }
+        if (dialable.length >= 3 && dialable.length >= name.replace(" ", "").length - 1) {
+            return dialNumber(context, dialable, dialable)
         }
 
         if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
@@ -461,6 +613,24 @@ object MobileActionExecutor {
         val number = resolveContactNumber(context, name)
             ?: return "${FAILURE_PREFIX}no contact named \"$name\" was found on this device"
 
+        return dialNumber(context, number, name)
+    }
+
+    /**
+     * The callee named by a "Call: <name>" step's colon payload, then the task
+     * payload, then the target app. The agent (LLM) understands the user's intent
+     * and puts the callee after the colon — this function only parses the agent's
+     * own structured output; it never NLP-parses free user text.
+     */
+    private fun extractCallee(stepTitle: String, payload: String?, targetApp: String?): String? {
+        stepTitle.substringAfter(':', "").trim().trimEnd('.', '!', '?', ',')
+            .takeIf { it.isNotBlank() && it.length <= 40 && !it.equals(stepTitle, ignoreCase = true) }
+            ?.let { return it }
+        return payload?.trim()?.takeIf { it.isNotBlank() && it.length <= 40 }
+            ?: targetApp?.takeIf { it != "Phone" }?.trim()
+    }
+
+    private fun dialNumber(context: Context, number: String, displayName: String): String {
         return try {
             val canCallDirectly =
                 context.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
@@ -470,9 +640,9 @@ object MobileActionExecutor {
             }
             context.startActivity(intent)
             if (canCallDirectly) {
-                "Calling $name"
+                "Calling $displayName"
             } else {
-                "Opened the dialer for $name — tap the call button to connect"
+                "Opened the dialer for $displayName — tap the call button to connect"
             }
         } catch (e: Exception) {
             Log.w(TAG, "Dial intent error: ${e.message}")
@@ -513,6 +683,91 @@ object MobileActionExecutor {
         }
     }
 
+    // --------------------------------------------------------------- navigation
+
+    /**
+     * Starts turn-by-turn navigation through the Maps deep link. `google.navigation:`
+     * is handled by Google Maps; when no app takes it, a generic `geo:` search is
+     * the honest fallback — the user still has to tap Start there, and the report
+     * says so instead of claiming navigation began.
+     */
+    private fun startNavigation(context: Context, stepTitle: String, payload: String?): String {
+        val dest = extractNavigationTarget(stepTitle)
+            ?: payload?.trim()?.takeIf { it.isNotBlank() }
+        if (dest.isNullOrBlank()) {
+            return try {
+                context.startActivity(newTask(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))))
+                "Opened Maps"
+            } catch (e: Exception) {
+                "${FAILURE_PREFIX}no maps app was found on this device"
+            }
+        }
+        return try {
+            context.startActivity(
+                newTask(Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${Uri.encode(dest)}")))
+            )
+            "Started turn-by-turn navigation to $dest"
+        } catch (e: ActivityNotFoundException) {
+            try {
+                context.startActivity(
+                    newTask(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(dest)}")))
+                )
+                "Opened $dest in Maps — tap Start to begin navigation"
+            } catch (e2: Exception) {
+                "${FAILURE_PREFIX}no maps app accepted the navigation request"
+            }
+        } catch (e: Exception) {
+            "${FAILURE_PREFIX}navigation could not be started (${e.message})"
+        }
+    }
+
+    /**
+     * The destination named by a "Navigate to: <destination>" step's colon payload.
+     * The agent understood the user's intent; this only parses the structured step.
+     */
+    private fun extractNavigationTarget(stepTitle: String): String? =
+        stepTitle.substringAfter(':', "").trim().trimEnd('.', '!')
+            .takeIf { it.isNotBlank() && !it.equals(stepTitle, ignoreCase = true) }
+
+    // ------------------------------------------------------------------- camera
+
+    /**
+     * Opens the system camera already in photo (or selfie) mode. The shutter is
+     * never pressed by the agent — framing the shot is where its job ends.
+     */
+    private fun openCameraForPhoto(context: Context, selfie: Boolean): String {
+        return try {
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (selfie) {
+                    // Best-effort front-camera hints; camera apps honour the ones they know.
+                    putExtra("android.intent.extras.CAMERA_FACING", 1)
+                    putExtra("android.intent.extras.LENS_FACING", 1)
+                    putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                }
+            }
+            context.startActivity(intent)
+            if (selfie) "Opened the front camera — tap the shutter when ready"
+            else "Opened the camera — tap the shutter when ready"
+        } catch (e: ActivityNotFoundException) {
+            // No app takes the capture intent (some emulators): open whatever
+            // camera app is installed rather than failing outright.
+            val fallback = findLaunchIntentByLabel(context, "camera")
+            if (fallback != null) {
+                try {
+                    context.startActivity(fallback)
+                    "Opened the camera app — switch to photo mode to take the shot"
+                } catch (e2: Exception) {
+                    "${FAILURE_PREFIX}the camera could not be opened (${e2.message})"
+                }
+            } else {
+                "${FAILURE_PREFIX}no camera app was found on this device"
+            }
+        } catch (e: Exception) {
+            "${FAILURE_PREFIX}the camera could not be opened (${e.message})"
+        }
+    }
+
     // ----------------------------------------------------------------- launching
 
     /**
@@ -547,10 +802,11 @@ object MobileActionExecutor {
      */
     private val WEB_SEARCH_TARGETS = setOf("flight search")
 
-    /** Launcher / SystemUI — never the answer to "what came to the front?". */
+    /** Launcher / SystemUI / Pulse itself — never the answer to "what came to the front?". */
     private val SHELL_PACKAGES = setOf(
         "com.android.systemui", "com.google.android.apps.nexuslauncher",
-        "com.android.launcher", "com.android.launcher3", "com.android.settings"
+        "com.android.launcher", "com.android.launcher3", "com.android.settings",
+        "com.aistudio.pulseagent.plsjqv"
     )
 
     /**
@@ -584,6 +840,43 @@ object MobileActionExecutor {
     }
 
     /**
+     * The package owning the focused window right now, falling back to the cached
+     * accessibility-event feed. Shell processes (SystemUI, stock launchers, Pulse
+     * itself) are filtered out so a transient system window is never read as "the
+     * app that opened".
+     */
+    private fun currentForegroundPackage(): String? {
+        val service = PulseAccessibilityService.instance.value
+        val activePkg = try {
+            service?.rootInActiveWindow?.packageName?.toString()
+        } catch (e: Exception) {
+            null
+        }
+        return (activePkg ?: PulseAccessibilityService.foregroundPackage.value)
+            ?.takeIf { it !in SHELL_PACKAGES }
+    }
+
+    /**
+     * Whether [pkg] is plausibly the package the user asked for by [targetApp].
+     *
+     * Used to tell "the launch worked" apart from "some other window is front" —
+     * matching the alias table first (ReVanced is still YouTube), then the package's
+     * own last segment against the requested name (com.sec.android.app.camera for
+     * "Camera").
+     */
+    private fun foregroundMatchesTarget(pkg: String?, targetApp: String): Boolean {
+        if (pkg == null) return false
+        val lower = targetApp.lowercase().trim()
+        if (lower.isEmpty()) return false
+        APP_ALIASES.forEach { (alias, packages) ->
+            if ((lower.contains(alias) || alias.contains(lower)) && pkg in packages) return true
+        }
+        val tail = pkg.substringAfterLast('.').lowercase()
+        if (tail.length < 4) return false
+        return tail.contains(lower) || lower.contains(tail)
+    }
+
+    /**
      * Describes what actually came to the front after a launch.
      *
      * A missing app silently falling back to a browser used to be reported as
@@ -595,21 +888,18 @@ object MobileActionExecutor {
         // updated from accessibility events), and on a freshly launched app it can
         // still name the launcher or SystemUI. Ask the active window directly, and
         // never report a shell process as "the app that opened".
-        val service = PulseAccessibilityService.instance.value
-        val activePkg = try {
-            service?.rootInActiveWindow?.packageName?.toString()
-        } catch (e: Exception) {
-            null
+        val foreground = currentForegroundPackage()
+
+        if (foreground == null) {
+            return "Launched $targetApp (the window it opened could not be confirmed)"
         }
-        val foreground = (activePkg ?: PulseAccessibilityService.foregroundPackage.value)
-            ?.takeIf { it !in SHELL_PACKAGES }
 
         if (targetApp.lowercase() in WEB_SEARCH_TARGETS && foreground in BROWSER_PACKAGES) {
             return "No flight app installed — opened a web search for the request instead"
         }
 
-        if (foreground == null) {
-            return "Launched $targetApp (the window it opened could not be confirmed)"
+        if (foregroundMatchesTarget(foreground, targetApp)) {
+            return "Opened $targetApp ($foreground)"
         }
 
         val targetIsBrowser = targetApp.contains("chrome", ignoreCase = true) ||
@@ -891,16 +1181,42 @@ object MobileActionExecutor {
     /**
      * Foreground poll instead of a fixed sleep: the window usually lands in
      * 200-600ms, so a flat 1200ms wasted nearly a second on every launch.
+     *
+     * [sincePackage] is the window that was front when the launch fired. Polling
+     * used to stop at the first report that was not "unconfirmed", which on a cold
+     * start returned the launcher — the app had not come forward yet, but the step
+     * was already recorded as finished. Keep polling while the window we launched
+     * *from* still owns the focus, or until the target itself (or a failure) shows.
      */
-    private suspend fun pollForegroundReport(targetApp: String, timeoutMs: Long = 2_500L): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var last = foregroundReport(targetApp)
+    private suspend fun pollForegroundReport(
+        targetApp: String,
+        timeoutMs: Long = 2_500L,
+        sincePackage: String? = null
+    ): String {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(6_000L)
+        var report = foregroundReport(targetApp)
+        var lastProgressAt = System.currentTimeMillis()
+        var lastSeen = currentForegroundPackage()
         while (System.currentTimeMillis() < deadline) {
-            if (!last.contains("could not be confirmed")) return last
+            val starting = !report.startsWith(FAILURE_PREFIX) &&
+                (report.contains("could not be confirmed") ||
+                    (sincePackage != null && currentForegroundPackage() == sincePackage))
+            if (!starting) return report
+
+            // A foreground change during the wait is real progress toward the
+            // target even when the target itself has not landed yet, so the
+            // deadline slides rather than expiring mid-launch.
+            val now = currentForegroundPackage()
+            if (now != null && now != lastSeen) {
+                lastSeen = now
+                lastProgressAt = System.currentTimeMillis()
+            }
+            if (System.currentTimeMillis() - lastProgressAt > 4_000L) return report
+
             delay(250)
-            last = foregroundReport(targetApp)
+            report = foregroundReport(targetApp)
         }
-        return last
+        return report
     }
 
     private fun extractSeconds(text: String): Int {
@@ -955,18 +1271,29 @@ object MobileActionExecutor {
 
     private fun youtubeIntent(context: Context, query: String?): Intent? {
         if (query.isNullOrBlank()) {
-            return context.packageManager.getLaunchIntentForPackage(YOUTUBE_PKG)
+            return youtubeLaunchIntent(context)
                 ?: newTask(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")))
         }
         val encoded = Uri.encode(query)
         // Prefer the app's own deep link when YouTube is installed, so playback stays
         // in the app rather than opening a browser.
-        val installed = context.packageManager.getLaunchIntentForPackage(YOUTUBE_PKG) != null
+        val installed = youtubeLaunchIntent(context) != null
         return if (installed) {
             newTask(Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded")))
         } else {
             newTask(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")))
         }
+    }
+
+    /** Any installed YouTube client: stock, ReVanced, or matched by display label. */
+    private fun youtubeLaunchIntent(context: Context): Intent? {
+        val pm = context.packageManager
+        APP_ALIASES["youtube"]?.forEach { pkg ->
+            try {
+                pm.getLaunchIntentForPackage(pkg)?.let { return it }
+            } catch (_: Exception) { }
+        }
+        return findLaunchIntentByLabel(context, "youtube")
     }
 
     private fun spotifyIntent(context: Context, query: String?): Intent? {
@@ -1051,6 +1378,23 @@ object MobileActionExecutor {
             "Opened settings for ${stepTitle.substringAfter(':', stepTitle).trim()}"
         } catch (e: Exception) {
             "${FAILURE_PREFIX}could not open requested settings (${e.message})"
+        }
+    }
+
+    private suspend fun verifyAndAnnotate(
+        stepTitle: String,
+        beforeSnapshot: com.example.agent.visual.ScreenSnapshot,
+        service: PulseAccessibilityService,
+        baseMessage: String
+    ): String {
+        val afterSnapshot = VisualVerifier.awaitSettledState(service)
+        val verification = VisualVerifier.verifyTransition(stepTitle, beforeSnapshot, afterSnapshot)
+        beforeSnapshot.bitmap?.recycle()
+        afterSnapshot.bitmap?.recycle()
+        return if (verification.isConfidentSuccess) {
+            "$baseMessage [Verified: ${verification.verificationNote}]"
+        } else {
+            "$baseMessage (Note: ${verification.verificationNote})"
         }
     }
 }

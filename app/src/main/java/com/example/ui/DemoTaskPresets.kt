@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -124,11 +126,12 @@ private fun IntentCard(
     val au = LocalAurora.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(100.dp))
+            .defaultMinSize(minHeight = AuroraDimens.TouchTarget)
+            .clip(RoundedCornerShape(AuroraDimens.PillCorner))
             .background(au.surface)
-            .border(1.dp, au.border, RoundedCornerShape(100.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .border(1.dp, au.border, RoundedCornerShape(AuroraDimens.PillCorner))
+            .clickable(role = Role.Button) { onClick() }
+            .padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(

@@ -128,6 +128,10 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.coroutines.android)
   "ksp"(libs.moshi.kotlin.codegen)
+  // On-device neural inference
+  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+  testImplementation("com.microsoft.onnxruntime:onnxruntime:1.22.0")
+
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

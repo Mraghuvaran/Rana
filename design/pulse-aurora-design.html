@@ -1,0 +1,935 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pulse Aurora — Redesign Spec</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f7f5f0; --card:#ffffff; --line:#e9e3d6; --line-soft:#f0ebe1;
+    --ink:#14171e; --ink2:#3a4256; --muted:#7c7a72;
+    --accent:#c97b3f;
+    --ink-canvas:#0e0e11; --ink-surface:#1c1c1f; --ink-raised:#242428;
+    --cream:#e8e6dc; --cream2:#d6d7c4; --cream-mute:#8a8a80;
+    --amber:#f3c230; --orange:#fbae2d; --coral:#f57a45; --magenta:#ff91eb;
+    --lilac:#be9cd3; --indigo:#4f4c8e; --sky:#56c2fd; --teal:#7ce0b0;
+    --safe:#7ce0b0; --warn:#ffb020; --danger:#ff5a5f;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:'Outfit',sans-serif; font-size:16px; line-height:1.65;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px; margin:0 auto; padding:0 24px 120px}
+  @media(max-width:768px){.wrap{padding:0 18px 80px}}
+
+  /* ---------- typography ---------- */
+  h1,h2,h3{font-family:'DM Serif Display',serif; font-weight:400; letter-spacing:-.01em; margin:0}
+  h1{font-size:clamp(38px,6vw,62px); line-height:1.04}
+  h2{font-size:clamp(26px,3.4vw,36px); line-height:1.15}
+  h3{font-size:20px; line-height:1.25}
+  p{margin:0 0 14px}
+  .lede{font-size:clamp(17px,2vw,20px); color:var(--ink2); line-height:1.6; max-width:64ch}
+  .mono{font-family:'JetBrains Mono',monospace; font-size:11px; letter-spacing:.14em; text-transform:uppercase}
+  .eyebrow{font-family:'JetBrains Mono',monospace; font-size:11px; letter-spacing:.2em; text-transform:uppercase; color:var(--accent); margin-bottom:14px; display:block}
+  .note{color:var(--muted); font-size:14px; line-height:1.6}
+  strong{font-weight:600}
+  code{font-family:'JetBrains Mono',monospace; font-size:.86em; background:#efeade; padding:1px 5px; border-radius:4px; color:#5a4a34}
+
+  /* ---------- structure ---------- */
+  section{margin-top:76px}
+  @media(max-width:768px){section{margin-top:52px}}
+  header.top{padding:72px 0 0}
+  @media(max-width:768px){header.top{padding:44px 0 0}}
+  .rule{height:1px; background:var(--line); margin:56px 0}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:24px;
+        box-shadow:0 2px 8px rgba(0,0,0,.04)}
+  .grid{display:grid; gap:16px}
+
+  /* ---------- reference audit ---------- */
+  .ref{display:grid; grid-template-columns:64px 1fr 200px; gap:20px; align-items:start;
+       padding:20px 0; border-bottom:1px dashed var(--line)}
+  .ref:last-child{border-bottom:0}
+  @media(max-width:768px){.ref{grid-template-columns:1fr; gap:12px}}
+  .swatch-strip{display:flex; height:38px; border-radius:8px; overflow:hidden; border:1px solid var(--line)}
+  .swatch-strip i{flex:1}
+  .ref h3{margin-bottom:4px}
+  .ref .quote{font-family:'JetBrains Mono',monospace; font-size:12px; color:#5a4a34;
+              background:#efeade; border-radius:6px; padding:2px 7px; display:inline-block; margin:2px 4px 2px 0}
+  .badge{font-family:'JetBrains Mono',monospace; font-size:10px; letter-spacing:.12em; text-transform:uppercase;
+         border:1px solid var(--line); border-radius:100px; padding:3px 9px; color:var(--muted); display:inline-block}
+
+  /* ---------- palette ---------- */
+  .pal{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px}
+  .pal div{border-radius:12px; overflow:hidden; border:1px solid var(--line); background:#fff}
+  .pal .chip{height:74px}
+  .pal .meta{padding:9px 11px}
+  .pal .name{font-size:13px; font-weight:600; display:block}
+  .pal .hex{font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted)}
+  .pal .role{font-size:11.5px; color:var(--muted); display:block; margin-top:3px; line-height:1.4}
+
+  /* ---------- orb ---------- */
+  .orb-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:22px}
+  .orb-cell{text-align:center}
+  .orb-stage{height:190px; display:grid; place-items:center; background:var(--ink-canvas);
+             border-radius:16px; border:1px solid #26262b; overflow:hidden; position:relative}
+  .orb-stage::after{content:""; position:absolute; inset:0;
+     background-image:radial-gradient(circle, rgba(0,0,0,.55) .8px, transparent 1.05px);
+     background-size:3.5px 3.5px; mix-blend-mode:overlay; opacity:.4; pointer-events:none}
+  .orb{width:112px; height:112px; border-radius:50%; position:relative; transition:all .5s ease}
+  .orb-cap{margin-top:12px}
+  .orb-cap .t{font-size:14px; font-weight:600}
+  .orb-cap .d{font-size:12.5px; color:var(--muted); line-height:1.45; display:block; margin-top:3px}
+
+  .o-idle{background:
+      radial-gradient(circle at 32% 28%, #6d6f92 0%, transparent 55%),
+      radial-gradient(circle at 74% 34%, #8a7f9c 0%, transparent 52%),
+      radial-gradient(circle at 50% 55%, #4a4a63 0%, #26263a 100%);
+      filter:saturate(.55); opacity:.85}
+  .o-listen{background:
+      radial-gradient(circle at 30% 26%, var(--amber) 0%, transparent 56%),
+      radial-gradient(circle at 74% 32%, var(--orange) 0%, transparent 50%),
+      radial-gradient(circle at 70% 76%, var(--coral) 0%, transparent 56%),
+      radial-gradient(circle at 28% 74%, #d4d060 0%, transparent 52%),
+      radial-gradient(circle at 50% 50%, #bf5c4f 0%, #523059 100%);
+      box-shadow:0 0 70px -12px rgba(243,194,48,.55)}
+  .o-think{background:
+      radial-gradient(circle at 36% 30%, var(--lilac) 0%, transparent 52%),
+      radial-gradient(circle at 72% 40%, #4c3d69 0%, transparent 56%),
+      radial-gradient(circle at 58% 78%, #434380 0%, transparent 54%),
+      radial-gradient(circle at 50% 50%, #3a2f52 0%, #201a30 100%);
+      box-shadow:0 0 70px -12px rgba(79,76,142,.6); transform:scale(.9)}
+  .o-exec{background:
+      radial-gradient(circle at 30% 30%, #c1d947 0%, transparent 54%),
+      radial-gradient(circle at 72% 36%, var(--amber) 0%, transparent 52%),
+      radial-gradient(circle at 66% 76%, #865a7a 0%, transparent 56%),
+      radial-gradient(circle at 50% 50%, #4c3d69 0%, #2b2340 100%);
+      box-shadow:0 0 70px -12px rgba(193,217,71,.45)}
+  .o-confirm{background:
+      linear-gradient(115deg, var(--magenta) 0%, var(--magenta) 48%, #2a1f33 48%, #2a1f33 52%, var(--warn) 52%, #fbae2d 100%);
+      box-shadow:0 0 76px -10px rgba(255,145,235,.5)}
+  .o-success{background:
+      radial-gradient(circle at 34% 30%, var(--teal) 0%, transparent 55%),
+      radial-gradient(circle at 72% 40%, var(--sky) 0%, transparent 54%),
+      radial-gradient(circle at 50% 50%, #2f6f5e 0%, #14312a 100%);
+      box-shadow:0 0 70px -12px rgba(124,224,176,.5)}
+  .o-error{background:
+      radial-gradient(circle at 36% 32%, var(--danger) 0%, transparent 56%),
+      radial-gradient(circle at 70% 44%, #9f5153 0%, transparent 54%),
+      radial-gradient(circle at 50% 50%, #5a2426 0%, #25100f 100%);
+      box-shadow:0 0 66px -14px rgba(255,90,95,.45); transform:scale(.82)}
+
+  /* ---------- phones ---------- */
+  .phones{display:grid; grid-template-columns:repeat(auto-fit,minmax(255px,1fr)); gap:26px}
+  .phone{background:var(--ink-canvas); border:1px solid #2a2a30; border-radius:30px; padding:11px;
+         box-shadow:0 18px 40px -18px rgba(20,23,30,.4)}
+  .screen{background:var(--ink-canvas); border-radius:22px; overflow:hidden; position:relative;
+          min-height:520px; display:flex; flex-direction:column}
+  .sbar{display:flex; justify-content:space-between; align-items:center; padding:11px 18px 5px;
+        font-family:'JetBrains Mono',monospace; font-size:10px; color:var(--cream-mute); letter-spacing:.06em}
+  .sbar .sig{display:flex; gap:3px; align-items:flex-end}
+  .sbar .sig i{width:2.5px; background:var(--cream-mute); border-radius:1px; display:block}
+  .scr-body{padding:8px 18px 18px; display:flex; flex-direction:column; gap:13px; flex:1}
+
+  .greet{font-family:'DM Serif Display',serif; font-size:23px; color:var(--cream); line-height:1.15; margin:6px 0 1px}
+  .greet-sub{font-size:11.5px; color:var(--cream-mute)}
+  .hdr-row{display:flex; justify-content:space-between; align-items:flex-start}
+
+  .pill{display:inline-flex; align-items:center; gap:6px; border:1px solid #2e2e34; background:var(--ink-surface);
+        border-radius:100px; padding:4px 10px; font-family:'JetBrains Mono',monospace; font-size:9px;
+        letter-spacing:.13em; text-transform:uppercase; color:var(--cream2)}
+  .led{width:6px; height:6px; border-radius:50%; display:block}
+
+  .access{display:flex; gap:7px}
+  .access .a{flex:1; border:1px solid #2a2a30; background:var(--ink-surface); border-radius:9px;
+             padding:7px 8px; text-align:center}
+  .access .a span{font-family:'JetBrains Mono',monospace; font-size:8px; letter-spacing:.1em;
+                  text-transform:uppercase; color:var(--cream-mute); display:block; margin-top:4px}
+
+  .hero{flex:1; display:grid; place-items:center; padding:6px 0 2px; position:relative}
+  .hero::after{content:""; position:absolute; inset:0;
+     background-image:radial-gradient(circle, rgba(0,0,0,.5) .8px, transparent 1px);
+     background-size:3.5px 3.5px; mix-blend-mode:overlay; opacity:.32; pointer-events:none}
+
+  .caption{text-align:center}
+  .caption .said{font-size:13.5px; color:var(--cream); line-height:1.45}
+  .caption .meta{font-family:'JetBrains Mono',monospace; font-size:9px; letter-spacing:.14em;
+                 text-transform:uppercase; color:var(--cream-mute); margin-top:5px; display:block}
+
+  .chips{display:flex; gap:6px; flex-wrap:wrap}
+  .chip2{border:1px solid #2e2e34; background:var(--ink-surface); border-radius:8px; padding:5px 9px;
+         font-family:'JetBrains Mono',monospace; font-size:8.5px; letter-spacing:.1em; text-transform:uppercase;
+         color:var(--cream2)}
+  .chip2.on{border-color:var(--sky); color:var(--sky)}
+
+  .console{display:flex; align-items:center; gap:9px; border:1px solid #2e2e34; background:var(--ink-surface);
+           border-radius:12px; padding:10px 12px}
+  .console .ph{font-size:12px; color:var(--cream-mute); flex:1}
+  .mic{width:28px; height:28px; border-radius:50%; display:grid; place-items:center; flex:none;
+       background:linear-gradient(135deg,var(--amber),var(--coral))}
+
+  /* intent cards rail */
+  .rail{display:flex; gap:9px; overflow:hidden}
+  .intent{flex:none; width:132px; border:1px solid #2a2a30; background:var(--ink-surface); border-radius:11px; padding:10px}
+  .intent .dot{width:7px; height:7px; border-radius:50%; display:block; margin-bottom:8px}
+  .intent .t{font-size:11.5px; color:var(--cream); font-weight:500; line-height:1.3; display:block}
+  .intent .m{font-family:'JetBrains Mono',monospace; font-size:8px; letter-spacing:.1em;
+             text-transform:uppercase; color:var(--cream-mute); display:block; margin-top:5px}
+
+  /* timeline screen */
+  .tabs{display:flex; gap:4px; border:1px solid #2a2a30; background:var(--ink-surface); border-radius:10px; padding:3px}
+  .tabs .tb{flex:1; text-align:center; padding:5px 0; border-radius:7px;
+            font-family:'JetBrains Mono',monospace; font-size:8.5px; letter-spacing:.1em;
+            text-transform:uppercase; color:var(--cream-mute)}
+  .tabs .tb.on{background:#33333a; color:var(--cream)}
+  .days{display:flex; gap:14px; padding:2px 2px 0}
+  .days span{font-family:'JetBrains Mono',monospace; font-size:9.5px; letter-spacing:.12em;
+             text-transform:uppercase; color:var(--cream-mute)}
+  .days span.on{color:var(--amber)}
+
+  .steps{display:flex; flex-direction:column; gap:0; margin-top:2px}
+  .step{display:grid; grid-template-columns:42px 1fr; gap:10px; padding:8px 0;
+        border-bottom:1px solid #1e1e23; position:relative}
+  .step:last-child{border-bottom:0}
+  .step .tm{font-family:'JetBrains Mono',monospace; font-size:9.5px; color:var(--cream-mute); padding-top:1px}
+  .step .tt{font-size:12px; color:var(--cream); line-height:1.35}
+  .step .stg{font-family:'JetBrains Mono',monospace; font-size:8px; letter-spacing:.1em;
+             text-transform:uppercase; color:var(--cream-mute); display:block; margin-top:3px}
+  .step .stg i{display:inline-block; width:5px; height:5px; border-radius:50%; margin-right:4px;
+               vertical-align:middle}
+  .step.done .tt{color:var(--cream-mute)}
+  .step.now{background:linear-gradient(90deg,rgba(243,194,48,.09),transparent); margin:0 -10px; padding:8px 10px;
+            border-radius:8px; border-bottom-color:transparent}
+  .step.now .tt{color:#fff}
+  .step.gate .tt{color:var(--warn)}
+
+  /* firewall manifest */
+  .manifest{border:1px solid #3a3020; background:linear-gradient(160deg,#241d13,#1a1712); border-radius:14px;
+            padding:15px; position:relative; overflow:hidden}
+  .ribbon{position:absolute; top:0; left:0; right:0; height:3px;
+          background:linear-gradient(90deg,var(--amber),var(--coral))}
+  .ribbon.high{background:linear-gradient(90deg,var(--danger),var(--magenta))}
+  .mrow{display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px dashed #3a3323;
+        font-size:11.5px}
+  .mrow:last-of-type{border-bottom:0}
+  .mrow .k{font-family:'JetBrains Mono',monospace; font-size:8.5px; letter-spacing:.1em;
+           text-transform:uppercase; color:#9a8c6e; padding-top:2px}
+  .mrow .v{color:var(--cream); text-align:right; max-width:60%}
+  .hold{margin-top:13px; border-radius:11px; padding:11px; text-align:center; position:relative; overflow:hidden;
+        background:#2a2114; border:1px solid #4a3a1e}
+  .hold .fill{position:absolute; inset:0; width:64%;
+              background:linear-gradient(90deg,rgba(243,194,48,.35),rgba(245,122,69,.5))}
+  .hold span{position:relative; font-family:'JetBrains Mono',monospace; font-size:9.5px; letter-spacing:.16em;
+             text-transform:uppercase; color:#ffe9bd}
+
+  /* ---------- mapping ---------- */
+  .map{width:100%; border-collapse:collapse; font-size:14.5px}
+  .map th{text-align:left; font-family:'JetBrains Mono',monospace; font-size:10px; letter-spacing:.14em;
+          text-transform:uppercase; color:var(--muted); padding:0 14px 10px 0; font-weight:400;
+          border-bottom:1px solid var(--line)}
+  .map td{padding:12px 14px 12px 0; border-bottom:1px dashed var(--line); vertical-align:top; line-height:1.45}
+  .map tr:last-child td{border-bottom:0}
+  .map td:first-child{color:var(--muted); width:40%}
+  .map td:last-child{color:var(--ink)}
+  @media(max-width:768px){.map td:first-child{width:auto}}
+
+  /* ---------- spec blocks ---------- */
+  .two{display:grid; grid-template-columns:1fr 1fr; gap:26px}
+  @media(max-width:768px){.two{grid-template-columns:1fr}}
+  .kv{display:grid; grid-template-columns:130px 1fr; row-gap:11px; column-gap:16px; margin:0; font-size:14px}
+  .kv dt{color:var(--muted); border-bottom:1px dashed var(--line); padding-bottom:9px}
+  .kv dd{margin:0; border-bottom:1px dashed var(--line); padding-bottom:9px}
+
+  .swatchline{display:flex; gap:6px; margin-top:10px; flex-wrap:wrap}
+  .swatchline i{width:30px; height:30px; border-radius:8px; border:1px solid rgba(0,0,0,.07)}
+  .swatchline i.tall{height:44px; width:44px; border-radius:10px}
+
+  /* code block */
+  .code{background:var(--ink-canvas); border-radius:14px; padding:18px 20px; overflow-x:auto;
+        border:1px solid #2a2a30}
+  .code pre{margin:0; font-family:'JetBrains Mono',monospace; font-size:12.5px; line-height:1.75; color:#cfcdc4}
+  .code .c{color:#6f6d66}
+  .code .k{color:#ff91eb}
+  .code .f{color:#f3c230}
+  .code .s{color:#7ce0b0}
+
+  footer{margin-top:80px; padding-top:26px; border-top:1px solid var(--line); color:var(--muted); font-size:13.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <span class="eyebrow">Redesign spec · Pulse (Rana) · main @ bf602bd</span>
+  <h1>Pulse&nbsp;Aurora</h1>
+  <p class="lede" style="margin-top:22px">
+    A dark editorial console where the agent's voice is a living aurora, its plan reads like a
+    festival lineup, and its safety gate reads like a ticket manifest.
+  </p>
+  <div class="swatchline" style="margin-top:26px">
+    <i class="tall" style="background:#0e0e11"></i>
+    <i class="tall" style="background:#f3c230"></i>
+    <i class="tall" style="background:#f57a45"></i>
+    <i class="tall" style="background:#ff91eb"></i>
+    <i class="tall" style="background:#4f4c8e"></i>
+    <i class="tall" style="background:#56c2fd"></i>
+    <i class="tall" style="background:#d6d7c4"></i>
+  </div>
+</header>
+
+<div class="rule"></div>
+
+<!-- ============ 1. WHAT THE REFERENCES ACTUALLY SAY ============ -->
+<section>
+  <span class="eyebrow">01 — Evidence</span>
+  <h2>What your five references actually contain</h2>
+  <p class="lede" style="margin-top:14px">
+    Read by OCR, palette extraction and block-motion analysis rather than by eye, so every claim
+    below is traceable to pixels.
+  </p>
+
+  <div class="card" style="margin-top:26px; padding:8px 24px">
+
+    <div class="ref">
+      <div>
+        <div class="swatch-strip" style="flex-direction:column; height:auto">
+          <i style="background:#345665; height:9px"></i>
+          <i style="background:#a83d80; height:9px"></i>
+          <i style="background:#b58336; height:9px"></i>
+          <i style="background:#0c090c; height:9px"></i>
+        </div>
+      </div>
+      <div>
+        <h3>Reference 1 — retro halftone poster</h3>
+        <div style="margin:6px 0 8px">
+          <span class="quote">smart objects</span>
+          <span class="quote">RETRO</span>
+          <span class="quote">HALFTONE</span>
+          <span class="quote">EFFECT</span>
+        </div>
+        <p class="note">
+          A 1024×768 graphic whose <em>entire</em> surface reads as maximum edge density — a
+          full-frame halftone dot screen. Teal-blue ground, magenta band through the middle third,
+          warm sand and gold at the bottom. Skin-tone clusters and a bright white mass sit in the
+          lower left.
+        </p>
+      </div>
+      <div><span class="badge">Take → texture</span></div>
+    </div>
+
+    <div class="ref">
+      <div>
+        <div class="swatch-strip" style="flex-direction:column; height:auto">
+          <i style="background:#161714; height:9px"></i>
+          <i style="background:#f3c230; height:9px"></i>
+          <i style="background:#fba63a; height:9px"></i>
+          <i style="background:#4c3d69; height:9px"></i>
+          <i style="background:#d6d7c4; height:9px"></i>
+        </div>
+      </div>
+      <div>
+        <h3>Reference 2 — three-phone AI assistant <span class="badge" style="margin-left:6px">closest to Pulse</span></h3>
+        <div style="margin:6px 0 8px">
+          <span class="quote">What are the best ways to relax after a stressful day?</span>
+          <span class="quote">9:41</span>
+        </div>
+        <p class="note">
+          Three phones on a near-black <code>#161714</code> canvas, each showing the same user
+          question. The middle screen carries a vivid gradient blob sweeping lime → amber → coral →
+          maroon → plum → indigo. The outer screens resolve into cream answer panels
+          (<code>#d6d7c4</code>).
+        </p>
+      </div>
+      <div><span class="badge">Take → the orb</span></div>
+    </div>
+
+    <div class="ref">
+      <div>
+        <div class="swatch-strip" style="flex-direction:column; height:auto">
+          <i style="background:#ff91eb; height:14px"></i>
+          <i style="background:#ffffff; height:10px"></i>
+          <i style="background:#4d3744; height:8px"></i>
+        </div>
+      </div>
+      <div>
+        <h3>Reference 3 — festival lineup app</h3>
+        <div style="margin:6px 0 8px">
+          <span class="quote">MY LINEUP</span>
+          <span class="quote">FILTER</span>
+          <span class="quote">SIMPLE MAP</span>
+          <span class="quote">Lineup · List · Timeline · Map · Everything</span>
+          <span class="quote">Thursday · Friday · Saturday</span>
+          <span class="quote">Orange Stage</span>
+          <span class="quote">18:00 → 24:00</span>
+        </div>
+        <p class="note">
+          Three phones framed in hot pink <code>#ff91eb</code> on white. Day tabs, a five-way
+          segmented view switcher, a starred "my lineup", and a time-stamped schedule where each row
+          is <strong>time · stage chip · act</strong>.
+        </p>
+      </div>
+      <div><span class="badge">Take → the timeline</span></div>
+    </div>
+
+    <div class="ref">
+      <div>
+        <div class="swatch-strip" style="flex-direction:column; height:auto">
+          <i style="background:#56c2fd; height:14px"></i>
+          <i style="background:#fbfbfb; height:10px"></i>
+          <i style="background:#f3a2e3; height:8px"></i>
+          <i style="background:#76a8e5; height:8px"></i>
+        </div>
+      </div>
+      <div>
+        <h3>Reference 4 — "Hello Martin" light UI <span class="badge" style="margin-left:6px">7.5s · 1600×1200 · 60fps</span></h3>
+        <div style="margin:6px 0 8px">
+          <span class="quote">Hello</span>
+          <span class="quote">Martin</span>
+        </div>
+        <p class="note">
+          A sky-blue <code>#56c2fd</code> field filling the whole canvas, with a single white card
+          centred on it. Inside the card, stacked colour rows: white, lilac <code>#be9cd3</code>,
+          hot pink <code>#f3a2e3</code>, blue <code>#76a8e5</code>. Motion is very low and
+          intermittent — gentle transitions, not a busy loop.
+        </p>
+      </div>
+      <div><span class="badge">Take → light mode</span></div>
+    </div>
+
+    <div class="ref">
+      <div>
+        <div class="swatch-strip" style="flex-direction:column; height:auto">
+          <i style="background:#a2b6c8; height:14px"></i>
+          <i style="background:#dce1de; height:10px"></i>
+          <i style="background:#726e89; height:8px"></i>
+          <i style="background:#b3b3b3; height:8px"></i>
+        </div>
+      </div>
+      <div>
+        <h3>Reference 5 — muted studio plate <span class="badge" style="margin-left:6px">5.2s · 800×600 · audio</span></h3>
+        <div style="margin:6px 0 8px">
+          <span class="quote">no legible text in any frame</span>
+        </div>
+        <p class="note">
+          Desaturated blue-grey <code>#a2b6c8</code> ground with a bright off-white mass low and
+          centre and a dark plum object upper-left. Carries an audio track. Frame-to-frame delta
+          averages under 1/255 — it is effectively still, so treat it as a <em>tone and backdrop</em>
+          reference, not a motion one.
+        </p>
+      </div>
+      <div><span class="badge">Take → backdrop</span></div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ============ 2. PALETTE ============ -->
+<section>
+  <span class="eyebrow">02 — Palette</span>
+  <h2>One canvas, two climates</h2>
+  <p class="lede" style="margin-top:14px">
+    The current build ships six competing themes. This collapses to <strong>one dark canvas</strong>
+    with an optional light climate, and spends all of its colour budget on a single object: the orb.
+  </p>
+
+  <h3 style="margin:30px 0 14px">Canvas &amp; text</h3>
+  <div class="pal">
+    <div><div class="chip" style="background:#0e0e11"></div><div class="meta"><span class="name">Ink</span><span class="hex">#0E0E11</span><span class="role">App canvas. Not pure black.</span></div></div>
+    <div><div class="chip" style="background:#1c1c1f"></div><div class="meta"><span class="name">Surface</span><span class="hex">#1C1C1F</span><span class="role">Cards, rails, input.</span></div></div>
+    <div><div class="chip" style="background:#242428"></div><div class="meta"><span class="name">Raised</span><span class="hex">#242428</span><span class="role">Active tab, pressed.</span></div></div>
+    <div><div class="chip" style="background:#e8e6dc"></div><div class="meta"><span class="name">Cream</span><span class="hex">#E8E6DC</span><span class="role">Primary text.</span></div></div>
+    <div><div class="chip" style="background:#d6d7c4"></div><div class="meta"><span class="name">Cream 2</span><span class="hex">#D6D7C4</span><span class="role">From ref 2. Secondary.</span></div></div>
+    <div><div class="chip" style="background:#8a8a80"></div><div class="meta"><span class="name">Muted</span><span class="hex">#8A8A80</span><span class="role">Labels, telemetry.</span></div></div>
+  </div>
+
+  <h3 style="margin:32px 0 14px">Aurora stops — the only saturated colour in the product</h3>
+  <div class="pal">
+    <div><div class="chip" style="background:#c1d947"></div><div class="meta"><span class="name">Lime</span><span class="hex">#C1D947</span></div></div>
+    <div><div class="chip" style="background:#f3c230"></div><div class="meta"><span class="name">Amber</span><span class="hex">#F3C230</span></div></div>
+    <div><div class="chip" style="background:#fbae2d"></div><div class="meta"><span class="name">Orange</span><span class="hex">#FBAE2D</span></div></div>
+    <div><div class="chip" style="background:#f57a45"></div><div class="meta"><span class="name">Coral</span><span class="hex">#F57A45</span></div></div>
+    <div><div class="chip" style="background:#bf5c4f"></div><div class="meta"><span class="name">Terracotta</span><span class="hex">#BF5C4F</span></div></div>
+    <div><div class="chip" style="background:#9f5153"></div><div class="meta"><span class="name">Maroon</span><span class="hex">#9F5153</span></div></div>
+    <div><div class="chip" style="background:#865a7a"></div><div class="meta"><span class="name">Mauve</span><span class="hex">#865A7A</span></div></div>
+    <div><div class="chip" style="background:#523059"></div><div class="meta"><span class="name">Plum</span><span class="hex">#523059</span></div></div>
+    <div><div class="chip" style="background:#4c3d69"></div><div class="meta"><span class="name">Violet</span><span class="hex">#4C3D69</span></div></div>
+    <div><div class="chip" style="background:#4f4c8e"></div><div class="meta"><span class="name">Indigo</span><span class="hex">#4F4C8E</span></div></div>
+  </div>
+
+  <h3 style="margin:32px 0 14px">Signals — reserved for state, never for decoration</h3>
+  <div class="pal">
+    <div><div class="chip" style="background:#7ce0b0"></div><div class="meta"><span class="name">Safe</span><span class="hex">#7CE0B0</span><span class="role">RiskLevel.SAFE · success</span></div></div>
+    <div><div class="chip" style="background:#ffb020"></div><div class="meta"><span class="name">Caution</span><span class="hex">#FFB020</span><span class="role">RiskLevel.SENSITIVE · gate</span></div></div>
+    <div><div class="chip" style="background:#ff5a5f"></div><div class="meta"><span class="name">Danger</span><span class="hex">#FF5A5F</span><span class="role">RiskLevel.HIGH_RISK · blocked</span></div></div>
+    <div><div class="chip" style="background:#56c2fd"></div><div class="meta"><span class="name">Sky</span><span class="hex">#56C2FD</span><span class="role">From ref 4. Ready / permission granted.</span></div></div>
+  </div>
+</section>
+
+<!-- ============ 3. THE ORB ============ -->
+<section>
+  <span class="eyebrow">03 — The hero</span>
+  <h2>The aurora is the state machine</h2>
+  <p class="lede" style="margin-top:14px">
+    <code>PulseState</code> already has seven members. Today they surface as a status word and a
+    colour dot. Here the orb <em>is</em> the state — one object whose gradient, scale and motion
+    encode everything, so a glance across the room is enough.
+  </p>
+
+  <div class="orb-grid" style="margin-top:30px">
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-idle"></div></div>
+      <div class="orb-cap"><span class="t">Idle</span><span class="d">Desaturated. 6s breath, scale 1.00 → 1.04.</span></div>
+    </div>
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-listen"></div></div>
+      <div class="orb-cap"><span class="t">Listening</span><span class="d">Amber→coral. Four lobes driven by mic RMS.</span></div>
+    </div>
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-think"></div></div>
+      <div class="orb-cap"><span class="t">Thinking</span><span class="d">Violet→indigo. Contracts to 0.90, 12s rotation.</span></div>
+    </div>
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-exec"></div></div>
+      <div class="orb-cap"><span class="t">Executing</span><span class="d">Lime→amber. Segmented ring tracks step arcs.</span></div>
+    </div>
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-confirm"></div></div>
+      <div class="orb-cap"><span class="t">Confirmation</span><span class="d">Hard magenta/amber split. 0.8s pulse.</span></div>
+    </div>
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-success"></div></div>
+      <div class="orb-cap"><span class="t">Success</span><span class="d">Teal→sky bloom, overshoot 1.15 then settle.</span></div>
+    </div>
+
+    <div class="orb-cell">
+      <div class="orb-stage"><div class="orb o-error"></div></div>
+      <div class="orb-cap"><span class="t">Error</span><span class="d">Ember collapse to 0.82, 2px jitter.</span></div>
+    </div>
+
+  </div>
+
+  <p class="note" style="margin-top:22px">
+    The halftone dot screen over every orb stage is lifted straight from reference 1 — a 3.5px
+    dot grid at <code>mix-blend-mode: overlay</code>. It is the one piece of texture in the
+    product, and it is what stops the gradients reading as generic.
+  </p>
+
+  <div class="card" style="margin-top:30px">
+    <h3 style="margin-bottom:6px">The orb now has two voices — and the pull made that possible</h3>
+    <p class="note" style="margin-top:10px">
+      <code>GeminiMultimodalLiveClient</code> exposes <code>isRecording</code> and
+      <code>isModelSpeaking</code> as separate flows. That is exactly the distinction reference 2
+      is drawing: the vivid gradient blob in the middle phone is the <em>assistant's</em> voice,
+      not the user's. So the orb gets a second axis:
+    </p>
+    <div class="two" style="margin-top:18px">
+      <div>
+        <div class="swatch-strip" style="height:44px">
+          <i style="background:linear-gradient(90deg,#f3c230,#fbae2d,#f57a45)"></i>
+        </div>
+        <p class="note" style="margin-top:10px">
+          <strong>You are speaking</strong> — <code>isRecording = true</code>. Warm amber → coral,
+          four lobes driven by mic RMS, fast attack.
+        </p>
+      </div>
+      <div>
+        <div class="swatch-strip" style="height:44px">
+          <i style="background:linear-gradient(90deg,#be9cd3,#4c3d69,#4f4c8e)"></i>
+        </div>
+        <p class="note" style="margin-top:10px">
+          <strong>Pulse is speaking</strong> — <code>isModelSpeaking = true</code>. Lilac → violet →
+          indigo, slow undulating drift. This is the reference-2 blob.
+        </p>
+      </div>
+    </div>
+    <p class="note" style="margin-top:16px">
+      And because <code>handleInterruption()</code> exists, barge-in must be a <strong>hard cut</strong>,
+      not a crossfade: the moment you talk over Pulse the violet snaps to amber in one frame with a
+      single haptic tick. A soft fade would make the interruption feel like a bug.
+    </p>
+  </div>
+</section>
+
+<!-- ============ 4. SCREENS ============ -->
+<section>
+  <span class="eyebrow">04 — Screens</span>
+  <h2>Four states, drawn</h2>
+  <p class="lede" style="margin-top:14px">
+    Dark canvas, cream type, one aurora. Status bar reads <code>9:41</code> to match your references.
+  </p>
+
+  <div class="phones" style="margin-top:30px">
+
+    <!-- ---------- A: IDLE ---------- -->
+    <div>
+      <div class="phone"><div class="screen">
+        <div class="sbar">
+          <span>9:41</span>
+          <span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:10px"></i></span>
+        </div>
+        <div class="scr-body">
+          <div class="hdr-row">
+            <div>
+              <div class="greet">Good evening,<br>Nicole</div>
+              <div class="greet-sub">Pulse is idle and watching</div>
+            </div>
+            <span class="pill"><i class="led" style="background:var(--sky)"></i>Ready</span>
+          </div>
+
+          <div class="access">
+            <div class="a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#56c2fd" stroke-width="2" stroke-linecap="round" style="margin:0 auto"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg><span>Mic</span></div>
+            <div class="a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#56c2fd" stroke-width="2" stroke-linecap="round" style="margin:0 auto"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg><span>Assist</span></div>
+            <div class="a"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffb020" stroke-width="2" stroke-linecap="round" style="margin:0 auto"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>A11y</span></div>
+          </div>
+
+          <div class="hero"><div class="orb o-idle" style="width:104px;height:104px"></div></div>
+
+          <div class="caption">
+            <div class="said">Tap the mic, or hold the power button.</div>
+            <span class="meta">Strict mode off · Talk back on</span>
+          </div>
+
+          <div class="rail">
+            <div class="intent"><i class="dot" style="background:var(--warn)"></i><span class="t">Message Rahul</span><span class="m">Sensitive</span></div>
+            <div class="intent"><i class="dot" style="background:var(--safe)"></i><span class="t">Flights to Delhi</span><span class="m">Autonomous</span></div>
+            <div class="intent"><i class="dot" style="background:var(--danger)"></i><span class="t">Buy shoes</span><span class="m">High risk</span></div>
+          </div>
+
+          <div class="console">
+            <span class="ph">Type an instruction…</span>
+            <span class="mic"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#14171e" stroke-width="2.4" stroke-linecap="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg></span>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin-top:12px"><strong>Idle.</strong> Greeting in serif, access rail as three LEDs, intent cards colour-coded by <code>RiskLevel</code>.</p>
+    </div>
+
+    <!-- ---------- B: LISTENING ---------- -->
+    <div>
+      <div class="phone"><div class="screen">
+        <div class="sbar">
+          <span>9:41</span>
+          <span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:10px"></i></span>
+        </div>
+        <div class="scr-body">
+          <div class="hdr-row">
+            <div>
+              <div class="greet" style="font-size:19px">Listening</div>
+              <div class="greet-sub">Voice · Puck</div>
+            </div>
+            <span class="pill"><i class="led" style="background:var(--amber)"></i>Live</span>
+          </div>
+
+          <div class="hero">
+            <div class="orb o-listen" style="width:148px;height:148px"></div>
+          </div>
+
+          <div class="caption">
+            <div class="said">“Send Rahul a WhatsApp saying I'm running twenty minutes late”</div>
+            <span class="meta">Partial · streaming</span>
+          </div>
+
+          <div class="chips">
+            <span class="chip2 on">Talk back on</span>
+            <span class="chip2">Puck</span>
+            <span class="chip2">Strict off</span>
+          </div>
+
+          <div class="console" style="justify-content:center">
+            <span class="ph" style="flex:none; letter-spacing:.16em; text-transform:uppercase; font-family:'JetBrains Mono',monospace; font-size:9.5px">Tap to stop</span>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin-top:12px"><strong>Listening.</strong> The transcript streams as a caption under the orb instead of a separate card.</p>
+    </div>
+
+    <!-- ---------- C: FIREWALL ---------- -->
+    <div>
+      <div class="phone"><div class="screen">
+        <div class="sbar">
+          <span>9:41</span>
+          <span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:10px"></i></span>
+        </div>
+        <div class="scr-body">
+          <div class="hdr-row">
+            <div>
+              <div class="greet" style="font-size:19px">Hold to authorise</div>
+              <div class="greet-sub">Action firewall intercepted this</div>
+            </div>
+            <span class="pill"><i class="led" style="background:var(--danger)"></i>Gate</span>
+          </div>
+
+          <div class="manifest">
+            <div class="ribbon high"></div>
+            <div class="mrow"><span class="k">Action</span><span class="v">Purchase Running shoes</span></div>
+            <div class="mrow"><span class="k">Amount</span><span class="v" style="font-family:'JetBrains Mono',monospace">₹2,499</span></div>
+            <div class="mrow"><span class="k">Target</span><span class="v">Shopping</span></div>
+            <div class="mrow"><span class="k">Reversible</span><span class="v" style="color:var(--danger)">No</span></div>
+            <div class="mrow"><span class="k">Policy</span><span class="v" style="font-family:'JetBrains Mono',monospace;font-size:10px">ALWAYS_ASK</span></div>
+
+            <div class="hold">
+              <div class="fill"></div>
+              <span>Hold 2.0s to confirm</span>
+            </div>
+          </div>
+
+          <div class="hero" style="flex:none; padding:12px 0 4px">
+            <div class="orb o-confirm" style="width:84px;height:84px"></div>
+          </div>
+
+          <div class="caption">
+            <span class="meta">“This is a high-risk purchase. Say confirm to authorise.”</span>
+          </div>
+
+          <div class="chips" style="justify-content:center">
+            <span class="chip2">Say “cancel”</span>
+            <span class="chip2">Say “confirm”</span>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin-top:12px"><strong>Firewall.</strong> A receipt, not a dialog. Risk tier, reversibility and policy are stated before the gesture.</p>
+    </div>
+
+    <!-- ---------- D: EXECUTION ---------- -->
+    <div>
+      <div class="phone"><div class="screen">
+        <div class="sbar">
+          <span>9:41</span>
+          <span class="sig"><i style="height:4px"></i><i style="height:6px"></i><i style="height:8px"></i><i style="height:10px"></i></span>
+        </div>
+        <div class="scr-body">
+          <div class="hdr-row">
+            <div>
+              <div class="greet" style="font-size:19px">Sending message</div>
+              <div class="greet-sub">Step 3 of 5</div>
+            </div>
+            <span class="pill"><i class="led" style="background:var(--amber)"></i>Running</span>
+          </div>
+
+          <div class="tabs">
+            <span class="tb on">Timeline</span><span class="tb">List</span><span class="tb">Map</span>
+          </div>
+
+          <div class="days">
+            <span class="on">Plan</span><span>Live</span><span>Log</span>
+          </div>
+
+          <div class="steps">
+            <div class="step done">
+              <span class="tm">0.0s</span>
+              <div><span class="tt">Understanding request</span><span class="stg"><i style="background:var(--safe)"></i>Pulse Agent</span></div>
+            </div>
+            <div class="step done">
+              <span class="tm">0.4s</span>
+              <div><span class="tt">Opening WhatsApp</span><span class="stg"><i style="background:#7ce0b0"></i>WhatsApp</span></div>
+            </div>
+            <div class="step done">
+              <span class="tm">1.2s</span>
+              <div><span class="tt">Finding Rahul</span><span class="stg"><i style="background:#7ce0b0"></i>WhatsApp</span></div>
+            </div>
+            <div class="step now gate">
+              <span class="tm">1.9s</span>
+              <div><span class="tt">Awaiting confirmation to send</span><span class="stg"><i style="background:var(--warn)"></i>Firewall check</span></div>
+            </div>
+            <div class="step">
+              <span class="tm">—</span>
+              <div><span class="tt">Delivering message</span><span class="stg"><i style="background:#7ce0b0"></i>WhatsApp</span></div>
+            </div>
+          </div>
+
+          <div class="console" style="justify-content:space-between">
+            <span class="ph" style="flex:none; font-family:'JetBrains Mono',monospace; font-size:9px; letter-spacing:.12em; text-transform:uppercase">Pin this step</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8a8a80" stroke-width="2" stroke-linecap="round"><path d="m12 2 3 7 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/></svg>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin-top:12px"><strong>Execution.</strong> <code>plannedSteps</code> rendered as a schedule. Each row is time · stage chip · title, exactly like reference 3.</p>
+    </div>
+
+  </div>
+</section>
+
+<!-- ============ 5. THE MAPPING ============ -->
+<section>
+  <span class="eyebrow">05 — The core idea</span>
+  <h2>Why a festival lineup is the right model</h2>
+  <p class="lede" style="margin-top:14px">
+    A festival schedule and an agent plan are the same data structure: an ordered set of timed
+    events, each belonging to a stage. Reference 3 already solved that UI beautifully. So the
+    mapping is nearly one-to-one — and it costs no new concepts.
+  </p>
+
+  <div class="card" style="margin-top:26px; overflow-x:auto">
+    <table class="map">
+      <thead><tr><th>Festival lineup</th><th>Pulse agent timeline</th></tr></thead>
+      <tbody>
+        <tr><td>Day tabs — Thu / Fri / Sat</td><td>Status tabs — <strong>Plan / Live / Log</strong></td></tr>
+        <tr><td>View switcher — Lineup · List · Timeline · Map · Everything</td><td>View switcher — <strong>Timeline · List · Map</strong> (Map = which app or screen each step touches)</td></tr>
+        <tr><td>Time column — 18:00 → 24:00</td><td>Elapsed column — 0.0s → n</td></tr>
+        <tr><td>Stage name + colour dot — Orange Stage, Kofola Stage</td><td><code>targetApp</code> + risk dot — WhatsApp, Maps, Shopping, Settings</td></tr>
+        <tr><td>Act name, time range</td><td><code>step.title</code>, <code>step.detail</code> from <code>ExecutionStep</code></td></tr>
+        <tr><td>Starred “my lineup”</td><td>Pin a step; filter by risk tier</td></tr>
+        <tr><td>“Now playing” highlight</td><td><code>StepState.RUNNING</code> row highlight</td></tr>
+        <tr><td>Festival map</td><td>Device map — app, screen, accessibility node being driven</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 6. SPEC ============ -->
+<section>
+  <span class="eyebrow">06 — Spec</span>
+  <h2>Type, motion, haptics</h2>
+
+  <div class="two" style="margin-top:28px">
+
+    <div class="card">
+      <h3 style="margin-bottom:16px">Type scale</h3>
+      <dl class="kv">
+        <dt>Display</dt><dd>DM Serif Display · greeting, state headline</dd>
+        <dt>Body</dt><dd>Outfit 400 · 13–16px</dd>
+        <dt>Label</dt><dd>JetBrains Mono 500 · 8.5–11px · <code>.14em</code> tracking, uppercase</dd>
+        <dt>Numerals</dt><dd>JetBrains Mono · tabular, for elapsed time and amounts</dd>
+      </dl>
+      <p class="note" style="margin-top:16px">
+        Serif is doing real work here: it separates <em>the agent speaking to you</em> from
+        <em>the machine reporting</em>. Mono carries every number and every state word.
+      </p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-bottom:16px">Motion &amp; haptics</h3>
+      <dl class="kv">
+        <dt>Orb morph</dt><dd>Spring, <code>mediumLow</code>, no bounce on risk states</dd>
+        <dt>Idle breath</dt><dd>6s sine, scale 1.00 → 1.04</dd>
+        <dt>Transcript</dt><dd>Word-fade 120ms, 40ms stagger</dd>
+        <dt>Timeline row</dt><dd>Slide-up 12px + fade, 220ms, 60ms stagger</dd>
+        <dt>Gate hold</dt><dd>2.0s fill, 30ms haptic ticks, single firm tick at commit</dd>
+        <dt>Success bloom</dt><dd>Overshoot 1.15 → settle, 480ms</dd>
+      </dl>
+      <p class="note" style="margin-top:16px">
+        Risk states never bounce. Playfulness belongs to success; the firewall must feel like
+        paperwork, not a toy.
+      </p>
+    </div>
+
+  </div>
+</section>
+
+<!-- ============ 7. IMPLEMENTATION ============ -->
+<section>
+  <span class="eyebrow">07 — Landing it</span>
+  <h2>Where this touches the existing code</h2>
+  <p class="lede" style="margin-top:14px">
+    Nothing here requires new architecture. The state machine, firewall and execution engine stay
+    exactly as they are — this is a presentation layer over what already exists.
+  </p>
+
+  <div class="code" style="margin-top:26px">
+<pre><span class="c">// Orb state → gradient. One function, driven by the existing StateFlow.</span>
+<span class="k">@Composable</span>
+<span class="k">fun</span> <span class="f">AuroraOrb</span>(state: PulseState, level: Float, step: Int) {
+  <span class="k">val</span> stops = <span class="k">when</span> (state) {
+    IDLE          -&gt; listOf(Slate, Ink)                    <span class="c">// desaturated</span>
+    LISTENING     -&gt; listOf(Amber, Orange, Coral)          <span class="c">// + level</span>
+    THINKING      -&gt; listOf(Violet, Indigo, Plum)
+    EXECUTING     -&gt; listOf(Lime, Amber, Mauve)            <span class="c">// + step arc</span>
+    CONFIRMATION  -&gt; listOf(Magenta, Warn)                 <span class="c">// hard split</span>
+    SUCCESS       -&gt; listOf(Teal, Sky)
+    ERROR         -&gt; listOf(Danger, Maroon)
+  }
+  <span class="c">// halftone overlay — ref 1</span>
+  Canvas(<span class="f">Modifier</span>.halftone(3.5.dp, overlay = <span class="s">0.35f</span>)) { <span class="f">drawAurora</span>(stops) }
+}</pre>
+  </div>
+
+  <div class="two" style="margin-top:26px">
+    <div class="card">
+      <h3 style="margin-bottom:14px">Files that change</h3>
+      <p class="note" style="margin-bottom:14px">Re-checked against <code>bf602bd</code> after the pull.</p>
+      <dl class="kv">
+        <dt>Rewrite</dt><dd><code>ui/PulseScreen.kt</code> — becomes the console shell</dd>
+        <dt>Rewrite</dt><dd><code>ui/ArcVisualizerDial.kt</code> → <code>AuroraOrb.kt</code> (it is now the only visualizer)</dd>
+        <dt>Restyle</dt><dd><code>ui/ExecutionTimeline.kt</code> → lineup layout</dd>
+        <dt>Restyle</dt><dd><code>ui/ConfirmationSheet.kt</code> → manifest + hold-to-confirm</dd>
+        <dt>Restyle</dt><dd><code>ui/DemoTaskPresets.kt</code> → intent card rail</dd>
+        <dt>Collapse</dt><dd><code>ui/theme/PulseTheme.kt</code> — six themes → one dark + one light</dd>
+        <dt>New</dt><dd><code>ui/theme/Aurora.kt</code> — gradient stops, halftone modifier</dd>
+        <dt>Wire</dt><dd><code>liveClient.isRecording</code> / <code>isModelSpeaking</code> → orb voice axis</dd>
+      </dl>
+      <p class="note" style="margin-top:16px">
+        Two files that were on this list are already gone — <code>ListeningOrb.kt</code> and
+        <code>ThemeSelectorBar.kt</code> were deleted by the pull, so the theme switcher now lives
+        only inside <code>PulseSettingsDialog</code>.
+      </p>
+    </div>
+    <div class="card">
+      <h3 style="margin-bottom:14px">Clear these before any of it lands</h3>
+      <p class="note">
+        <strong>1 · Won't compile.</strong> <code>GeminiApiService</code> declares only
+        <code>generateContent(apiKey, request)</code> — the model is baked into the
+        <code>@POST</code> path. But <em>two</em> call sites now pass a <code>model</code>
+        argument:
+      </p>
+      <p class="note" style="margin-top:10px">
+        <code>GeminiAgentPlanner.kt:122</code><br>
+        <code>GeminiLiveSpeechEngine.kt:309</code>
+      </p>
+      <p class="note" style="margin-top:10px">
+        Add <code>@Path("model")</code> with <code>v1beta/models/{model}:generateContent</code>.
+      </p>
+      <p class="note" style="margin-top:16px">
+        <strong>2 · Won't compile.</strong> <code>AgentOrchestrator.kt:148</code> writes
+        <code>task.userPreAuthorized = true</code>, but <code>AgentTask</code> is an immutable
+        data class with no such property. <code>confirmAction()</code> already sets the real
+        signal via <code>resumeAfterConfirmation()</code>, so the line is simply deletable.
+      </p>
+      <p class="note" style="margin-top:16px">
+        <strong>3 · Dead state.</strong> <code>PulseScreen.kt:116</code> declares
+        <code>visualizerMode</code>, and <code>VisualizerMode</code> still exists at line 79 — but
+        nothing reads either since the switcher UI was deleted. Remove both.
+      </p>
+      <p class="note" style="margin-top:16px">
+        <strong>4 · Four model names, no agreement.</strong> Settings copy says
+        “Gemini 3.1 Flash-Lite”, the planner tries <code>gemini-3.1-flash-lite</code>, the REST
+        service is pinned to <code>gemini-3.5-flash</code>, and the live client uses
+        <code>gemini-2.5-flash-native-audio-preview-12-2025</code>. Worth a single source of truth
+        before the orb claims to show what the model is doing.
+      </p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <p style="margin:0">
+    <strong>Pulse Aurora</strong> — design spec for <code>com.aistudio.pulseagent.plsjqv</code>.
+    Derived from OCR, palette extraction and block-motion analysis of five supplied references.
+  </p>
+  <p style="margin:10px 0 0">
+    Reference 5 carries no legible text and under 1/255 average frame delta, so its contribution is
+    limited to tone. The two Dribbble shot pages themselves returned HTTP 202 with an empty body to
+    a non-browser client, so the shot titles and authors could not be confirmed — the analysis above
+    is of the video files directly.
+  </p>
+  <p style="margin:10px 0 0">
+    Codebase state: <code>main</code> @ <code>bf602bd</code> (“build: update dependencies for
+    Gemini Live API”), pulled after the first draft. That pull added
+    <code>GeminiMultimodalLiveClient.kt</code> and <code>gemini/live/GeminiLiveModels.kt</code>, and
+    deleted <code>ListeningOrb.kt</code> and <code>ThemeSelectorBar.kt</code>.
+  </p>
+</footer>
+
+</div>
+</body>
+</html>

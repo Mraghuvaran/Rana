@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.agent.ActionFirewall
 import com.example.agent.AgentOrchestrator
 import com.example.agent.TaskPlanner
+import com.example.gemini.GeminiAgentPlanner
 import com.example.mobilerun.MobilerunExecutionEngine
 import com.example.speech.GeminiLiveSpeechEngine
 
@@ -50,12 +51,16 @@ object AgentRuntime {
             val firewall = ActionFirewall(
                 strictMode = ActionFirewall.loadStrictMode(appCtx)
             )
+            // One planner instance serves both the turn-level plan and the agent
+            // loop's step decisions, so they share conversation history.
+            val sharedPlanner = GeminiAgentPlanner(context = appCtx)
             val newOrchestrator = AgentOrchestrator(
                 speechEngine = speechEngine,
                 executionEngine = executionEngine,
-                taskPlanner = TaskPlanner(),
+                taskPlanner = TaskPlanner(sharedPlanner),
                 firewall = firewall,
-                appContext = appCtx
+                appContext = appCtx,
+                agentPlanner = sharedPlanner
             )
             attach(appCtx, newOrchestrator)
             newOrchestrator

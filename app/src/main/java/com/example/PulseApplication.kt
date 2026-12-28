@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import com.example.mcp.AgentRuntime
 import com.example.mcp.PulseMcpServer
 
 /**
@@ -18,6 +19,7 @@ import com.example.mcp.PulseMcpServer
 class PulseApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        AgentRuntime.getOrCreate(this)
         PulseMcpServer.start()
     }
 }

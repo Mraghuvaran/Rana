@@ -15,6 +15,13 @@ class TaskPlanner(
 
     private var currentSession: SessionContext = SessionContext()
 
+    /**
+     * References to an earlier result ("open the second one", "pick option 3"). Those
+     * cannot be planned on-device — they resolve against the session — so they must
+     * reach the model instead of being answered as if they named an app.
+     */
+    private val OPTION_REFERENCE = Regex("""(?i)\b(?:first|second|third|1st|2nd|3rd|option\s*\d+)\b""")
+
     fun clearSession() {
         currentSession = SessionContext()
         geminiPlanner.clearHistory()
@@ -35,7 +42,8 @@ class TaskPlanner(
      * would never fire. Truth about this device is asked of this device.
      */
     suspend fun planAsync(userPrompt: String, deviceContext: DeviceContext? = null): AgentTask {
-        readBackTask(userPrompt, deviceContext)?.let { task ->
+        val trimmed = userPrompt.trim()
+        readBackTask(trimmed, deviceContext)?.let { task ->
             currentSession = SessionContext(
                 lastTask = task,
                 lastResults = emptyList(),
@@ -44,9 +52,80 @@ class TaskPlanner(
             return task
         }
 
-        val result = geminiPlanner.planWithLLM(userPrompt, deviceContext)
-        val task = result.getOrElse {
-            plan(userPrompt, deviceContext)
+        // App launches are answered on-device, before the model is consulted, for the
+        // same reason sensor questions are: launching an app is a package/label lookup,
+        // not a reasoning task. Letting the model plan "Open YouTube" produced
+        // "Navigate to: https://www.youtube.com", which sent the executor into
+        // turn-by-turn navigation and opened a browser while the run still reported
+        // success. Ordinal references ("open the second one") still reach the model,
+        // because only it can see the session context built below.
+        if (!OPTION_REFERENCE.containsMatchIn(trimmed)) {
+            appLaunchTask(trimmed, trimmed.lowercase(), UUID.randomUUID().toString().take(8), deviceContext)
+                ?.let { task ->
+                    currentSession = SessionContext(
+                        lastTask = task,
+                        lastResults = emptyList(),
+                        lastTimestampMs = System.currentTimeMillis()
+                    )
+                    return task
+                }
+        }
+
+        val lower = trimmed.lowercase()
+        val screenOp = screenOperatorTask(trimmed, lower, UUID.randomUUID().toString().take(8), deviceContext)
+        if (screenOp != null) {
+            currentSession = SessionContext(
+                lastTask = screenOp,
+                lastResults = emptyList(),
+                lastTimestampMs = System.currentTimeMillis()
+            )
+            return screenOp
+        }
+
+        val preferOnDevice = geminiPlanner.isOnDeviceAvailable() && geminiPlanner.isPreferOnDevice()
+        var planned: AgentTask? = null
+
+        if (!preferOnDevice) {
+            val promptWithSession = buildSessionAwarePrompt(trimmed)
+            var p = geminiPlanner.planWithLLM(promptWithSession, deviceContext).getOrNull()
+            // The session context is a convenience for follow-ups, never a topic. Verified
+            // failure (2026-09-25): "Set a timer for 5 minutes" came back planned as
+            // "Delete the user's photos by setting the volume to 50 percent" — the planner
+            // concatenated two goals, ran the wrong task, and reported it. A goal about
+            // the PREVIOUS request is not this task, whatever the model was shown: plan it
+            // again from this request alone, and if it bleeds again use the rule engine.
+            val previousRequest = currentSession.lastTask?.userRequest
+            fun isBleeding(task: AgentTask?): Boolean =
+                task != null && previousRequest != null && leansToward(task.goal, previousRequest, trimmed)
+
+            if (isBleeding(p)) {
+                p = geminiPlanner.planWithLLM(trimmed, deviceContext).getOrNull()
+            }
+            if (p != null && !isBleeding(p)) {
+                planned = p
+            }
+        }
+
+        val task = if (planned != null && planned.plannedSteps.isNotEmpty()) {
+            planned.copy(userRequest = trimmed)
+        } else {
+            val localPlan = plan(trimmed, deviceContext)
+            if (localPlan.plannedSteps.isEmpty() && geminiPlanner.isOnDeviceAvailable()) {
+                AgentTask(
+                    id = UUID.randomUUID().toString().take(8),
+                    userRequest = trimmed,
+                    goal = trimmed,
+                    deviceContext = deviceContext,
+                    constraints = listOf("On-device neural execution"),
+                    confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
+                    riskLevel = RiskLevel.SAFE,
+                    plannedSteps = listOf("Neural plan: $trimmed"),
+                    targetApp = null,
+                    payloadPreview = trimmed
+                )
+            } else {
+                localPlan
+            }
         }
 
         currentSession = SessionContext(
@@ -57,6 +136,60 @@ class TaskPlanner(
 
         return task
     }
+
+    private fun buildSessionAwarePrompt(trimmed: String): String {
+        val last = currentSession.lastTask
+        if (!isSessionActive() || last == null) return trimmed
+        // Only a request that actually REFERENCES the previous turn gets it. "Set a
+        // timer for 5 minutes" is not a follow-up to "delete my photos", and handing
+        // the model the old goal is how a fresh request turns into the old task.
+        if (!FOLLOW_UP_REFERENCE.containsMatchIn(trimmed)) return trimmed
+        return buildString {
+            append("Session context (the previous turn — resolve follow-ups like ")
+            append("\"do that again\", \"open it\", \"same for him\" against it):\n")
+            append("- Previous request: ").append(last.userRequest).append('\n')
+            append("- Previous goal: ").append(last.goal).append('\n')
+            if (last.plannedSteps.isNotEmpty()) {
+                append("- Previous steps: ").append(last.plannedSteps.joinToString(" | ")).append('\n')
+            }
+            if (currentSession.lastResults.isNotEmpty()) {
+                append("- Previous results: ")
+                    .append(currentSession.lastResults.joinToString(" | ")).append('\n')
+            }
+            append("Current request: ").append(trimmed)
+            append("\nPlan ONLY the current request. Do not merge the previous goal into it.")
+        }
+    }
+
+    /**
+     * Wording that points back at an earlier turn. A request carrying one of these
+     * is asking for a follow-up; anything else is a fresh task and must be planned
+     * from itself alone.
+     */
+    private val FOLLOW_UP_REFERENCE = Regex(
+        """(?i)\b(again|another|that|those|these|it|them|they|instead|same|previous|last|" +
+            "earlier|former|also|next|first|second|third|1st|2nd|3rd|option\s*\d+|about|more)\b"""
+    )
+
+    /**
+     * Whether [goal] is more about [otherRequest] than about [request] — the shape a
+     * planner produces when it concatenates the two goals instead of answering the
+     * new one. Compared on distinct content words so shared filler cannot decide it.
+     */
+    private fun leansToward(goal: String, otherRequest: String, request: String): Boolean {
+        val g = goal.lowercase()
+        val own = sharedContentWords(g, request)
+        val other = sharedContentWords(g, otherRequest)
+        return other > 0 && other > own
+    }
+
+    private fun sharedContentWords(goalLower: String, text: String): Int =
+        text.lowercase().split(NON_WORD)
+            .filter { it.length > 3 }
+            .distinct()
+            .count { goalLower.contains(it) }
+
+    private val NON_WORD = Regex("[^a-z0-9]+")
 
     /**
      * @return a read-back task when [userPrompt] is a question about this device, else null.
@@ -212,6 +345,36 @@ class TaskPlanner(
                 ),
                 targetApp = "Shopping",
                 payloadPreview = "Ready to place order for $priceLabel ($itemDesc). Confirm to authorize."
+            )
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
+        }
+
+        // 4b. Destructive data removal: deletes always ask (SENSITIVE), even with
+        // strict mode off. "Delete account" already returned HIGH_RISK above.
+        // "Clear notifications" stays SAFE: dismissing alerts destroys nothing.
+        val wantsClearData = lower.contains("clear ") && !lower.contains("notification") &&
+            (lower.contains("cache") || lower.contains("data") || lower.contains("history") ||
+                lower.contains("chat") || lower.contains("browsing"))
+        if (lower.contains("delete") || lower.contains("erase") ||
+            lower.contains("empty trash") || wantsClearData
+        ) {
+            val task = AgentTask(
+                id = taskId,
+                userRequest = trimmed,
+                goal = "Delete requested data",
+                deviceContext = deviceContext,
+                constraints = listOf(
+                    "MANDATORY: Never delete user data without explicit user confirmation",
+                    "Show exactly what will be deleted before proceeding"
+                ),
+                confirmationPolicy = ConfirmationPolicy.SMART_FIREWALL,
+                riskLevel = RiskLevel.SENSITIVE,
+                plannedSteps = listOf(
+                    "FIREWALL CHECK: Awaiting confirmation to delete"
+                ),
+                targetApp = "System",
+                payloadPreview = trimmed
             )
             currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
             return task
@@ -581,26 +744,9 @@ class TaskPlanner(
         }
 
         // 12. App Launching: "Open <app>", "Launch <app>", "Start <app>"
-        val openAppRegex = Regex("""(?i)^\s*(?:hey\s+pulse[,;\s]*)?(?:please\s+)?(?:can you\s+)?(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([a-zA-Z0-9\s\-_+]+?)(?:\s+app)?\s*$""")
-        val openAppMatch = openAppRegex.find(trimmed)
-        if (openAppMatch != null && !lower.contains("url") && !lower.contains("link") && !lower.contains("http") && !lower.contains("settings for")) {
-            val appName = openAppMatch.groupValues[1].trim()
-            if (appName.isNotBlank() && appName.lowercase() !in setOf("it", "this", "that", "something", "app")) {
-                val task = AgentTask(
-                    id = taskId,
-                    userRequest = trimmed,
-                    goal = "Open $appName",
-                    deviceContext = deviceContext,
-                    constraints = listOf("Launch application directly", "Bring to foreground"),
-                    confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
-                    riskLevel = RiskLevel.SAFE,
-                    plannedSteps = listOf("Open $appName"),
-                    targetApp = appName,
-                    payloadPreview = null
-                )
-                currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
-                return task
-            }
+        appLaunchTask(trimmed, lower, taskId, deviceContext)?.let { task ->
+            currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
+            return task
         }
 
         // 13. General search queries: "what is ...", "how to ...", "find ..."
@@ -639,7 +785,8 @@ class TaskPlanner(
             riskLevel = RiskLevel.SAFE,
             plannedSteps = emptyList(),
             targetApp = "Pulse Agent",
-            payloadPreview = userPrompt
+            payloadPreview = userPrompt,
+            resultSummary = "I couldn't plan that action offline. Please connect to the internet or try a device command like 'call Mom' or 'open camera'."
         )
         currentSession = currentSession.copy(lastTask = task, lastTimestampMs = System.currentTimeMillis())
         return task
@@ -809,6 +956,45 @@ class TaskPlanner(
      * must stay ahead of app-specific branches: "scroll down" is about the
      * visible list, not about Spotify.
      */
+    /**
+     * "Open <app>" — the deterministic launch branch, shared by [plan] and [planAsync].
+     *
+     * Returns an AUTONOMOUS/SAFE task whose only step is `Open <appName>`, or null when
+     * the request is not a bare app launch (a URL, a link, a pronoun with no referent).
+     * The executor resolves the name through aliases, launch-activity labels and finally
+     * a web fallback, so there is nothing here for a model to decide.
+     */
+    private fun appLaunchTask(
+        trimmed: String,
+        lower: String,
+        taskId: String,
+        deviceContext: DeviceContext?
+    ): AgentTask? {
+        val openAppRegex = Regex("""(?i)^\s*(?:hey\s+pulse[,;\s]*)?(?:please\s+)?(?:can you\s+)?(?:open|launch|start|bring up)\s+(?:the\s+)?([a-zA-Z0-9\s\-_+]+?)(?:\s+app)?\s*$""")
+        val openAppMatch = openAppRegex.find(trimmed) ?: return null
+        if (lower.contains("url") || lower.contains("link") || lower.contains("http") ||
+            lower.contains("settings for")
+        ) {
+            return null
+        }
+        val appName = openAppMatch.groupValues[1].trim()
+        if (appName.isBlank() || appName.lowercase() in setOf("it", "this", "that", "something", "app")) {
+            return null
+        }
+        return AgentTask(
+            id = taskId,
+            userRequest = trimmed,
+            goal = "Open $appName",
+            deviceContext = deviceContext,
+            constraints = listOf("Launch application directly", "Bring to foreground"),
+            confirmationPolicy = ConfirmationPolicy.AUTONOMOUS,
+            riskLevel = RiskLevel.SAFE,
+            plannedSteps = listOf("Open $appName"),
+            targetApp = appName,
+            payloadPreview = null
+        )
+    }
+
     private fun screenOperatorTask(
         trimmed: String,
         lower: String,
@@ -882,11 +1068,11 @@ class TaskPlanner(
                 payloadPreview = null
             )
         }
-        // "Tap Save", "Click Allow", "Long-press the icon" — explicit UI grounding.
-        val tapMatch = Regex("""(?i)\b(?:tap|click|press|hit|choose|select)\s+(?:on\s+|the\s+)?(.{1,40})""")
+        // "Tap Save", "Click Allow", "Switch to Alarm", "Long-press the icon" — explicit UI grounding.
+        val tapMatch = Regex("""(?i)\b(?:tap|click|press|hit|choose|select|switch to)\s+(?:on\s+|the\s+)?(.{1,40})""")
             .find(trimmed)
         if (tapMatch != null && (lower.startsWith("tap ") || lower.startsWith("click ") ||
-                lower.startsWith("press ") || lower.startsWith("select "))
+                lower.startsWith("press ") || lower.startsWith("select ") || lower.startsWith("switch to "))
         ) {
             val label = tapMatch.groupValues.getOrNull(1)?.trim()?.trimEnd('.', '!', '?')
             if (!label.isNullOrBlank()) {

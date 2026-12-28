@@ -132,6 +132,57 @@ class MobilerunExecutionEngine(
         return handle
     }
 
+    /**
+     * Runs a single step and suspends for its real outcome, returning the step
+     * detail — or [MobileActionExecutor.FAILURE_PREFIX] + reason when the step
+     * genuinely did not happen. This backs the orchestrator's
+     * decide → act → observe loop; the multi-step [start] pipeline is untouched.
+     *
+     * The step is *appended* to the visible timeline rather than replacing it, so
+     * a looped run shows everything it tried, in order. Status returns to
+     * RUNNING on the next call: a looped run is a sequence of single-step runs.
+     */
+    suspend fun executeSingleStep(
+        stepTitle: String,
+        targetApp: String? = null,
+        payloadPreview: String? = null
+    ): String {
+        val index = _currentSteps.value.size
+        _currentSteps.value = _currentSteps.value +
+            ExecutionStep(index = index, title = stepTitle, state = StepState.RUNNING)
+        _currentStatus.value = ExecutionStatus.RUNNING
+        _activeStepTitle.value = stepTitle
+
+        // Bounded so one hung screen read can't wedge the loop, same rule as start().
+        val detail = withTimeoutOrNull(30_000L) {
+            MobileActionExecutor.executeStepAction(
+                context = context,
+                stepTitle = stepTitle,
+                targetApp = targetApp,
+                payloadPreview = payloadPreview
+            )
+        } ?: (MobileActionExecutor.FAILURE_PREFIX + "the step timed out after 30 seconds")
+
+        val failed = detail.startsWith(MobileActionExecutor.FAILURE_PREFIX)
+        val recordedDetail =
+            if (failed) detail.removePrefix(MobileActionExecutor.FAILURE_PREFIX) else detail
+        _currentSteps.value = _currentSteps.value.map {
+            if (it.index == index) {
+                it.copy(
+                    state = if (failed) StepState.FAILED else StepState.COMPLETED,
+                    detail = recordedDetail
+                )
+            } else it
+        }
+        if (failed) {
+            _currentStatus.value = ExecutionStatus.FAILED
+            _activeStepTitle.value = "Execution failed: $recordedDetail"
+        } else {
+            _currentStatus.value = ExecutionStatus.COMPLETED
+        }
+        return detail
+    }
+
     override suspend fun status(handle: ExecutionHandle): ExecutionStatus {
         return _currentStatus.value
     }

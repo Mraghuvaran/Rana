@@ -55,6 +55,18 @@ class MobilerunExecutionEngineTest {
     }
 
     @Test
+    fun `single step from the agent loop fails honestly without a device`() = runTest {
+        val engine = MobilerunExecutionEngine(context = null)
+        val result = engine.executeSingleStep("Open NoSuchAppXYZ", targetApp = "NoSuchAppXYZ")
+        assertTrue(
+            "single-step results must carry the failure prefix, was: $result",
+            result.startsWith(MobileActionExecutor.FAILURE_PREFIX)
+        )
+        assertEquals(ExecutionStatus.FAILED, engine.currentStatus.value)
+        assertTrue(engine.currentSteps.value.single().state == StepState.FAILED)
+    }
+
+    @Test
     fun `failed steps mark the run failed instead of reporting success`() = runBlocking {
         val engine = MobilerunExecutionEngine(context = null)
         val task = AgentTask(

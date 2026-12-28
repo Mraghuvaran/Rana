@@ -47,7 +47,9 @@ import com.example.ui.theme.SignalMagenta
 import com.example.ui.theme.SignalSafe
 import com.example.ui.theme.SignalSky
 import com.example.ui.theme.halftoneShaderBrush
+import com.example.ui.theme.rememberReduceMotion
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -70,19 +72,33 @@ fun AuroraOrb(
     voice: AuroraVoice = AuroraVoice.USER,
     diameter: Dp = 220.dp,
     stepProgress: Float = 0f,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stepCount: Int = 0
 ) {
+    val reduceMotion = rememberReduceMotion()
     val infinite = rememberInfiniteTransition(label = "AuroraOrb")
 
-    // Slow orbital drift of the gradient blobs.
-    val phase by infinite.animateFloat(
+    val executing = state == PulseState.EXECUTING
+    val gated = state == PulseState.CONFIRMATION_REQUIRED
+    val breathing = !reduceMotion &&
+        (state == PulseState.IDLE || state == PulseState.LISTENING)
+
+    // Slow orbital drift of the gradient blobs. Gated the same way the breath and the ring spin are:
+    // only the states where the orb is meant to look alive drift, and a transition that is composed
+    // but ignored would still redraw the orb on every frame. The gate stays still on purpose —
+    // authorising an irreversible action should look like paperwork, not like a screensaver.
+    val drifting = !reduceMotion &&
+        (state == PulseState.IDLE || state == PulseState.LISTENING || executing)
+    val phase = if (drifting) infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2 * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
         label = "phase"
-    )
-    // Idle breath, 6s sine.
-    val breath by infinite.animateFloat(
+    ).value else 0f
+
+    // Idle breath, 6s sine. Only the two states that mean "alive at rest" need it; on the others
+    // it added a permanent redraw and up to 1.5% size wobble around a fixed state scale.
+    val breath = if (breathing) infinite.animateFloat(
         initialValue = 0.985f,
         targetValue = 1.015f,
         animationSpec = infiniteRepeatable(
@@ -90,16 +106,22 @@ fun AuroraOrb(
             repeatMode = RepeatMode.Reverse
         ),
         label = "breath"
-    )
-    // Segmented ring rotation while executing.
-    val spin by infinite.animateFloat(
+    ).value else 1f
+
+    // Segmented ring rotation — only drawn while executing, so only animated while executing.
+    val spin = if (executing && !reduceMotion) infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing)),
         label = "spin"
-    )
+    ).value else 0f
+
     // Warning pulse for the firewall gate.
-    val gate by infinite.animateFloat(
+    //
+    // When the system asks for no motion this MUST be 1f, not the animation's start value: the
+    // transition used to run unconditionally, so with animator_duration_scale=0 the gate orb was
+    // frozen at its smallest scale and stayed that way for the rest of the session.
+    val gate = if (gated && !reduceMotion) infinite.animateFloat(
         initialValue = 0.72f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -107,13 +129,14 @@ fun AuroraOrb(
             repeatMode = RepeatMode.Reverse
         ),
         label = "gate"
-    )
+    ).value else 1f
 
-    val level by animateFloatAsState(
+    // Live meter: spring-smoothed, except when motion is off, where the sample is shown as-is.
+    val level = if (reduceMotion) audioLevel.coerceIn(0f, 1f) else animateFloatAsState(
         targetValue = audioLevel.coerceIn(0f, 1f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "level"
-    )
+    ).value
 
     val stops = auroraStopsFor(state, voice)
     val stateScale = when (state) {
@@ -140,8 +163,8 @@ fun AuroraOrb(
             drawAuroraGlow(centre, radius, stops, state)
             drawAuroraDisc(centre, discR, stops, phase, state, level)
             drawHalftoneOverlay(centre, discR, dotAlpha)
-            if (state == PulseState.EXECUTING) {
-                drawExecutionRing(centre, radius, spin, stepProgress)
+            if (executing) {
+                drawExecutionRing(centre, radius, spin, stepProgress, stepCount)
             }
         }
     }
@@ -283,18 +306,25 @@ private fun DrawScope.drawHalftoneOverlay(centre: Offset, discR: Float, alpha: F
     }
 }
 
-/** Segmented progress ring — one segment per planned step, filled as steps complete. */
+/**
+ * Segmented progress ring — one segment per planned step, filled as steps complete.
+ *
+ * [stepCount] comes from the real plan. It used to be hardcoded to 12, so a three-step task showed
+ * a twelfth-lit ring and a fourteen-step task overflowed: the ring lied about progress. Zero falls
+ * back to an unscaled sweep.
+ */
 private fun DrawScope.drawExecutionRing(
     centre: Offset,
     radius: Float,
     spin: Float,
-    stepProgress: Float
+    stepProgress: Float,
+    stepCount: Int = 0
 ) {
     val ringR = radius * 0.94f
-    val segments = 12
+    val segments = if (stepCount > 0) stepCount.coerceAtMost(24) else 12
     val sweep = 360f / segments
-    val gap = 7f
-    val done = (stepProgress.coerceIn(0f, 1f) * segments).toInt()
+    val gap = if (segments > 12) 3f else 7f
+    val done = (stepProgress.coerceIn(0f, 1f) * segments).roundToInt()
 
     for (i in 0 until segments) {
         val start = spin + i * sweep

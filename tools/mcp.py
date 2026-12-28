@@ -10,11 +10,12 @@ Usage:
 Requires: adb forward tcp:8765 tcp:8765 (the script sets it up itself).
 
 With several devices attached, target one explicitly:
-  ANDROID_SERIAL=RZCX80GX0YL PULSE_MCP_PORT=8766 tools/mcp.py device_state
+  ANDROID_SERIAL=<device-serial> PULSE_MCP_PORT=8766 tools/mcp.py device_state
 (ANDROID_SERIAL is adb's own convention; PULSE_MCP_PORT is the *host* side of
 the forward, which must differ per device since they all listen on device:8765.)
 """
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -27,7 +28,15 @@ HOST_PORT = int(os.environ.get("PULSE_MCP_PORT", "8765"))
 SERIAL = os.environ.get("ANDROID_SERIAL") or None
 
 HOST = f"http://127.0.0.1:{HOST_PORT}/mcp"
-ADB = os.path.expanduser("~/Android/Sdk/platform-tools/adb")
+# Benchmark tool calls legitimately run for minutes (model loads + dozens of
+# inferences on a phone). Default stays at 180 s for normal tools; raise it with
+# PULSE_RPC_TIMEOUT for bench_models.
+RPC_TIMEOUT = int(os.environ.get("PULSE_RPC_TIMEOUT", "180"))
+ADB = os.environ.get("ADB") or (
+    os.path.expanduser("~/Android/Sdk/platform-tools/adb")
+    if os.path.exists(os.path.expanduser("~/Android/Sdk/platform-tools/adb"))
+    else (shutil.which("adb") or "adb")
+)
 
 
 def _adb(*args):
@@ -51,7 +60,7 @@ def rpc(payload, expect_json=True):
         HOST, data=body, method="POST",
         headers={"Content-Type": "application/json",
                  "Accept": "application/json, text/event-stream"})
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with urllib.request.urlopen(req, timeout=RPC_TIMEOUT) as resp:
         raw = resp.read().decode()
         if not raw.strip():
             return None

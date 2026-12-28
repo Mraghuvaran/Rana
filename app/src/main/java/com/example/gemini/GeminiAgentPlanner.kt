@@ -1,10 +1,15 @@
 package com.example.gemini
 
+import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
+import com.example.accessibility.PulseAccessibilityService
+import com.example.agent.AgentOrchestrator
 import com.example.agent.AgentTask
 import com.example.agent.ConfirmationPolicy
 import com.example.agent.DeviceContext
+import com.example.agent.DeviceFact
+import com.example.agent.PulsePreferences
 import com.example.agent.RiskLevel
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -12,12 +17,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.util.UUID
 
 class GeminiAgentPlanner(
-    private val apiService: GeminiApiService = GeminiApiClient.service
+    private val context: Context? = null,
+    private val apiService: GeminiApiService? = null
 ) {
     private val tag = "GeminiAgentPlanner"
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
@@ -65,17 +72,44 @@ class GeminiAgentPlanner(
         conversationHistory.clear()
     }
 
+    fun getEffectiveService(): GeminiApiService {
+        if (apiService != null) return apiService
+        val customUrl = context?.let { PulsePreferences.getCustomBaseUrl(it) }
+        return if (!customUrl.isNullOrBlank()) {
+            GeminiApiClient.createService(customUrl)
+        } else {
+            GeminiApiClient.service
+        }
+    }
+
+    fun getEffectiveApiKey(): String? {
+        val customKey = context?.let { PulsePreferences.getCustomApiKey(it) }
+        if (!customKey.isNullOrBlank()) return customKey
+        val buildKey = BuildConfig.GEMINI_API_KEY
+        if (!buildKey.isNullOrBlank() && buildKey != "MY_GEMINI_API_KEY") return buildKey
+        if (apiService != null) return "mock-api-key"
+        return null
+    }
+
     suspend fun planWithLLM(
         userPrompt: String,
         deviceContext: DeviceContext? = null
     ): Result<AgentTask> = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isNullOrBlank() || apiKey == "MY_GEMINI_API_KEY") {
+        val ctx = context
+        if (ctx != null && PulsePreferences.isAirgapMode(ctx)) {
+            Log.i(tag, "planWithLLM: air-gap mode active, zero data leaves the device.")
+            return@withContext Result.failure(
+                IllegalStateException("Air-gap mode active: zero network data allowed.")
+            )
+        }
+        val apiKey = getEffectiveApiKey()
+        if (apiKey.isNullOrBlank()) {
             _apiStatus.value = "Local Cognitive Engine (API key not set)"
             return@withContext Result.failure(
                 IllegalStateException("Gemini API key is not configured.")
             )
         }
+        val activeService = getEffectiveService()
 
         val systemPrompt = """
             You are Pulse, an autonomous AI Phone Operator running on an Android smartphone.
@@ -103,6 +137,7 @@ class GeminiAgentPlanner(
             ## 5. RISK CLASSIFICATION & ACTION FIREWALL
             - "HIGH_RISK":
               * Financial transactions, purchases, bank payments, money transfers, permanent account/data deletion.
+              * Deleting user data (photos, files, messages, contacts) is HIGH_RISK — never autonomous.
               * confirmationPolicy MUST be "ALWAYS_ASK".
               * plannedSteps MUST include: "FIREWALL CHECK: Awaiting confirmation to proceed".
             - "SENSITIVE":
@@ -110,40 +145,43 @@ class GeminiAgentPlanner(
               * confirmationPolicy MUST be "SMART_FIREWALL".
               * plannedSteps MUST include: "FIREWALL CHECK: Awaiting confirmation to proceed".
             - "SAFE":
-              * Opening apps, search (web, maps, flights), scrolling, media playback (Spotify, music, YouTube), volume, brightness, timers.
+              * Opening apps, search (web, maps, flights), scrolling, media playback (Spotify, music, YouTube), volume, brightness, timers, turn-by-turn navigation, camera/photos.
               * confirmationPolicy is "AUTONOMOUS" or "SMART_FIREWALL".
             - Destructive actions (factory reset, wipe phone, root, unlock bootloader) are NEVER allowed.
 
-            ## 6. EXECUTABLE VOCABULARY
-            Every planned step is dispatched on its literal text and MUST be an atomic physical action:
-              "Call <contact>" or "Dial <number>"
+            ## 6. EXECUTABLE VOCABULARY (colon payloads are MANDATORY)
+            Every planned step is dispatched on its literal text by an executor that has no
+            language understanding of its own, so each step MUST be drawn from this vocabulary
+            and carry its payload after the colon where one is shown:
+              "Call: <contact name or number>"
+              "Navigate to: <destination>"
+              "Search for: <query>"
+              "Type: <text>"
+              "Tap: <label>"
               "Open <app>"
-              "Open URL: <url or query>"
-              "Search for <text>"
-              "Type <text>"
-              "Tap <control label>"
-              "Long-press <label>"
-              "Scroll down" | "Scroll up"
-              "Press back" | "Press home" | "Open recent apps"
-              "Open notifications" | "Open quick settings"
-              "Read screen"
-              "Take screenshot"
-              "Send SMS to <name>: <body>"
-              "Compose email: <addr + subject>"
-              "Create contact: <name>"
-              "Schedule event: <title>"
-              "Setting alarm: <time>"
-              "Armed system countdown timer for <sec> seconds"
-              "Toggle flashlight"
               "Set volume to <n>%"
               "Set brightness to <n>%"
-              "Media: Pause music|Play music|Next track|Previous track"
-              "Open accessibility settings"
-              "Open permission settings: <name>"
-              "Open settings: <setting>"
-              "Open app info: <app>" | "Uninstall app: <app>"
-              "FIREWALL CHECK: <reason>"
-            Whatever follows a colon in Search or Type is what gets typed. Never emit non-executable thinking steps like "Understanding request" or "Checking availability".
+              "Take a photo" | "Take a selfie"
+              "FIREWALL CHECK: <action>"
+            Route app launches with "Open <app>" ONLY — never "Navigate to: https://…",
+            never "Search for: <app>". A request that is just "open/launch/show me <app>"
+            plans as a single step ["Open <app>"] with riskLevel SAFE and confirmationPolicy
+            AUTONOMOUS. "Navigate to: <destination>" is reserved for turn-by-turn navigation
+            to a physical place (an address or the name of a real-world destination), which
+            starts driving directions; it is never the way to reach a website or an app.
+            Also supported: "Dial <number>", "Open URL: <url or query>",
+              "Send SMS to <name>: <body>", "Compose email: <addr + subject>",
+              "Create contact: <name>", "Schedule event: <title>", "Setting alarm: <time>",
+              "Armed system countdown timer for <sec> seconds", "Toggle flashlight",
+              "Long-press <label>", "Scroll down" | "Scroll up",
+              "Press back" | "Press home" | "Open recent apps",
+              "Open notifications" | "Open quick settings", "Read screen", "Take screenshot",
+              "Media: Pause music|Play music|Next track|Previous track",
+              "Open accessibility settings", "Open permission settings: <name>",
+              "Open settings: <setting>", "Open app info: <app>" | "Uninstall app: <app>"
+            Whatever follows a colon is exactly what gets dialled, typed, searched, or
+            navigated to — never omit it, never move it into prose. Never emit non-executable
+            thinking steps like "Understanding request" or "Checking availability".
 
             You may call functions directly using the provided tools, or return raw JSON conforming to this schema:
             {
@@ -167,7 +205,9 @@ class GeminiAgentPlanner(
             if (deviceContext != null) {
                 append("Device Context: currentTime=${deviceContext.currentTime}, networkAvailable=${deviceContext.isNetworkAvailable}, battery=${deviceContext.batteryPercent}%, locked=${deviceContext.isDeviceLocked}, accessibilityScreenControl=${deviceContext.isAccessibilityActive}, contactsPermission=${deviceContext.hasContactsPermission}\n")
             }
-            if (conversationHistory.isNotEmpty()) {
+            val isFollowUp = userPrompt.contains("Session context", ignoreCase = true) ||
+                Regex("""(?i)\b(again|that|those|these|it|them|instead|same|previous|last|earlier|also|next|option\s*\d+|more)\b""").containsMatchIn(userPrompt)
+            if (conversationHistory.isNotEmpty() && isFollowUp) {
                 append("Previous turns:\n")
                 conversationHistory.takeLast(4).forEach {
                     append("${it.role}: ${it.text}\n")
@@ -196,7 +236,7 @@ class GeminiAgentPlanner(
         for (model in modelsToTry) {
             try {
                 Log.d(tag, "Sending request to Gemini API with model $model...")
-                val response = apiService.generateContent(model = model, apiKey = apiKey, request = request)
+                val response = activeService.generateContent(model = model, apiKey = apiKey, request = request)
 
                 if (response.error != null) {
                     val errMsg = response.error.message ?: "Gemini API error"
@@ -288,6 +328,11 @@ class GeminiAgentPlanner(
             } catch (e: HttpException) {
                 val errorBody = e.response()?.errorBody()?.string()
                 Log.e(tag, "HttpException for model $model (${e.code()}): $errorBody")
+                if (e.code() == 402) {
+                    Log.w(tag, "Gemini API prepayment credits depleted (HTTP 402). Falling back to local engine.")
+                    lastError = Exception("HTTP 402: Prepayment credits depleted. Manage billing at ai.studio", e)
+                    break
+                }
                 // A 404 means the model was retired — never prefer it again.
                 if (e.code() == 404 && preferredModel == model) preferredModel = null
                 lastError = Exception("HTTP ${e.code()}: $errorBody", e)
@@ -302,6 +347,301 @@ class GeminiAgentPlanner(
     }
 
     /**
+     * Agent-loop interface used by AgentOrchestrator's decide → act → observe loop.
+     *
+     * Returns the NEXT single executable step for [goal], given the steps already
+     * executed ([history] as "step → result" lines) and a [deviceStateSummary].
+     *
+     * 'Done' convention: returns **null** — never a sentinel string — when the
+     * goal is complete or nothing further can be done. The model is instructed to
+     * answer with the literal DONE in that case; this function maps DONE (and any
+     * output outside the executable vocabulary, which the executor could only
+     * choke on, and total model-chain failure) to null, so callers only ever see
+     * an executable step or null. The iteration budget is enforced by the caller.
+     *
+     * The signature is deliberately non-suspending — the loop codes against it
+     * exactly as declared. The network call blocks on [Dispatchers.IO]
+     * internally, so never invoke this on the main thread.
+     */
+    fun decideNextStep(goal: String, history: List<String>, deviceStateSummary: String): String? =
+        runBlocking(Dispatchers.IO) {
+            decideNextStepInternal(goal, history, deviceStateSummary)
+        }
+
+    /**
+     * Picks the one line of [raw] that is a genuinely NEW next step.
+     *
+     * A small local planner answers the decide prompt by echoing its own prompt:
+     * the history bullets follow "Executed steps so far", so its first line is often
+     * `- Open YouTube -> Launched YouTube (app.revanced...)`. Taking the first line
+     * re-runs a step that already ran — it looked executable because it starts with
+     * "Open" — and the run burns its whole turn budget repeating itself. So a
+     * candidate is skipped when it is a history entry, carries a result arrow, or
+     * merely restates the goal. If no line survives, there is nothing NEW to do,
+     * which is exactly the null (DONE) contract.
+     */
+    private fun selectDecideCandidate(raw: String, goal: String, history: List<String>): String? {
+        val goalLower = goal.trim().lowercase()
+        val historyLower = history.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.trim().trimStart('-', '*', '•').trim().trimEnd('.')
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            if (lower == "done") return AgentOrchestrator.DONE_TOKEN
+            if ("→" in line || "->" in line) continue
+            if (line.contains('<') && line.contains('>')) continue
+            if (historyLower.any { it == lower || it.contains(lower) || lower.contains(it) }) continue
+            if (goalLower.isNotEmpty() && lower == goalLower) continue
+            // An answer outside the executable vocabulary cannot be run, so it is
+            // not a next step — but a later line may be.
+            if (!isExecutableStep(lower)) continue
+            return line
+        }
+        return null
+    }
+
+    private suspend fun decideNextStepInternal(
+        goal: String,
+        history: List<String>,
+        deviceStateSummary: String
+    ): String? {
+        val isSimpleLaunch = goal.trim().matches(Regex("(?i)^(?:open|launch|start|go to)\\s+[a-zA-Z0-9 ]+$"))
+        if (isSimpleLaunch && history.isEmpty()) {
+            return null
+        }
+
+        val apiKey = getEffectiveApiKey()
+        if (apiKey.isNullOrBlank()) {
+            return tryOnDevicePlanner(goal, history, deviceStateSummary)
+        }
+        val activeService = getEffectiveService()
+
+        val systemPrompt = """
+            You are the decision core of Pulse, an Android phone-control agent, operating in a
+            decide → act → observe loop. Given the user's goal, the steps already executed with
+            their results, and the current device state, decide the SINGLE next step.
+            An image frame of the current device screen and structured UI elements are provided.
+
+            RULES FOR GROUNDING IN SCREEN REALITY (NO ASSUMPTIONS):
+            1. GROUND DECISIONS IN WHAT IS ACTUALLY ON SCREEN:
+               - Inspect the current foreground app and visible controls before acting.
+               - If the target app or screen is ALREADY in the foreground, do NOT emit "Open <app>". Act directly on the visible controls on screen.
+               - If the user's desired outcome is ALREADY satisfied on screen (e.g. the toggle is already ON, the requested alarm already exists and is active, or the requested page is already loaded), output DONE immediately. Do not make duplicate actions.
+               - If a confirmation, permission, or error dialog is currently visible, address it first (e.g. Tap: Allow / Continue / OK / Discard).
+               - Match exact visible labels or button text. Never invent buttons or controls that are not on screen.
+
+            2. EXECUTABLE VOCABULARY (colon payload is mandatory where shown):
+               "Call: <contact name or number>", "Navigate to: <destination>", "Search for: <query>",
+               "Type: <text>", "Tap: <label>", "Open <app>", "Set volume to <n>%",
+               "Set brightness to <n>%", "Take a photo", "Take a selfie", "FIREWALL CHECK: <action>"
+               Or the literal word DONE when the goal is complete or nothing further can be done.
+            Never explain yourself. Never emit narration-only steps. Never invent results.
+        """.trimIndent()
+
+        val service = PulseAccessibilityService.instance.value
+        val screenState = service?.getScreenState()
+        val visibleTextElements = service?.getVisibleElements()
+            ?.filter { it.isClickable || !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank() || it.isCheckable }
+            ?.mapNotNull { el ->
+                val label = el.effectiveLabel.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                when {
+                    el.isCheckable -> "[$label: ${if (el.isChecked) "ON" else "OFF"}]"
+                    el.isSelected -> "[$label (Selected)]"
+                    el.isEditable -> if (el.isFocused) "[$label (Input Focused)]" else "[$label (Input)]"
+                    el.isClickable -> "[$label]"
+                    else -> label
+                }
+            }?.distinct()?.take(40)?.joinToString(", ")
+
+        val userContent = buildString {
+            append("Goal: ").append(goal).append('\n')
+            if (screenState != null) {
+                append("Live Screen State: ").append(screenState.summary).append('\n')
+            }
+            append("Device state: ").append(deviceStateSummary.ifBlank { "unavailable" }).append('\n')
+            if (!visibleTextElements.isNullOrBlank()) {
+                append("Visible UI elements: ").append(visibleTextElements).append('\n')
+            }
+            append("Executed steps so far:")
+            if (history.isEmpty()) append(" none")
+            history.forEach { append("\n- ").append(it) }
+            append("\nNext step:")
+        }
+
+        // 1. Try on-device System 1 neural decider first if available & preferred
+        if (isOnDeviceAvailable() && (context == null || PulsePreferences.isPreferOnDevicePlanning(context))) {
+            val onDeviceStep = tryOnDevicePlanner(goal, history, deviceStateSummary)
+            if (!onDeviceStep.isNullOrBlank()) {
+                Log.i(tag, "decideNextStep: using on-device System 1 neural decision: $onDeviceStep")
+                return onDeviceStep
+            }
+        }
+
+        val ctx = context
+        if (ctx != null && PulsePreferences.isAirgapMode(ctx)) {
+            Log.i(tag, "decideNextStep: air-gap mode active; refusing cloud fallback to ensure zero data leaves the device.")
+            return null
+        }
+
+        val screenBitmap = service?.captureScreenBitmap()
+        val screenBase64 = screenBitmap?.let { bmp ->
+            val b64 = service.compressBitmapToBase64(bmp, maxDim = 800, quality = 75)
+            bmp.recycle()
+            b64
+        }
+
+        val parts = mutableListOf<GeminiPart>()
+        parts.add(GeminiPart(text = userContent))
+        if (!screenBase64.isNullOrBlank()) {
+            parts.add(GeminiPart(inlineData = GeminiInlineData(mimeType = "image/jpeg", data = screenBase64)))
+            Log.d(tag, "Attached screen image frame (${screenBase64.length} chars) to decide request")
+        }
+
+        val request = GeminiRequest(
+            contents = listOf(GeminiContent(parts = parts)),
+            systemInstruction = GeminiContent(parts = listOf(GeminiPart(text = systemPrompt))),
+            generationConfig = GeminiGenerationConfig(temperature = 0.1f)
+        )
+
+        var lastError: Exception? = null
+        for (model in orderedModels()) {
+            try {
+                val response = activeService.generateContent(model = model, apiKey = apiKey, request = request)
+                if (response.error != null) {
+                    lastError = Exception(response.error.message ?: "Gemini API error")
+                    continue
+                }
+                val text = response.candidates?.firstOrNull()?.content?.parts
+                    ?.firstOrNull { !it.text.isNullOrBlank() }?.text ?: continue
+                preferredModel = model
+                return selectDecideCandidate(text, goal, history)
+            } catch (e: HttpException) {
+                Log.e(tag, "decideNextStep HttpException for model $model (${e.code()})")
+                if (e.code() == 402) {
+                    Log.w(tag, "decideNextStep: Prepayment credits depleted (HTTP 402).")
+                    break
+                }
+                if (e.code() == 404 && preferredModel == model) preferredModel = null
+                lastError = Exception("HTTP ${e.code()}", e)
+            } catch (e: Exception) {
+                Log.e(tag, "decideNextStep failed for model $model: ${e.message}")
+                lastError = e
+            }
+        }
+        Log.e(tag, "decideNextStep: all models failed (${lastError?.message}); trying on-device planner")
+        return tryOnDevicePlanner(goal, history, deviceStateSummary)
+    }
+
+    private var onDevicePlanner: com.example.agent.ondevice.OnDeviceSystem1Planner? = null
+
+    fun isOnDeviceAvailable(): Boolean {
+        val ctx = context ?: return false
+        if (onDevicePlanner == null) {
+            onDevicePlanner = com.example.agent.ondevice.OnDeviceSystem1Planner(ctx)
+        }
+        return onDevicePlanner?.isModelAvailable() == true
+    }
+
+    fun isPreferOnDevice(): Boolean {
+        val ctx = context ?: return false
+        return PulsePreferences.isPreferOnDevicePlanning(ctx)
+    }
+
+    private fun tryOnDevicePlanner(goal: String, history: List<String>, deviceStateSummary: String): String? {
+        val ctx = context ?: return null
+        if (onDevicePlanner == null) {
+            onDevicePlanner = com.example.agent.ondevice.OnDeviceSystem1Planner(ctx)
+        }
+        return try {
+            if (onDevicePlanner?.isModelAvailable() == true) {
+                _apiStatus.value = "Neural planning active"
+                onDevicePlanner?.decideNextStep(goal, history, deviceStateSummary)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "On-device neural planner failed: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Classifies whether [userPrompt] is a read-back question about this device
+     * and, if so, which [DeviceFact]s answer it. The model never answers the
+     * question — it only names facts from a closed vocabulary, and the answer
+     * itself is composed from real sensor reads by DeviceStateReader
+     * (AGENTS.md rule 3). Returns an empty list for action requests and on any
+     * failure, so callers fall through to action planning instead of
+     * fabricating an answer.
+     */
+    suspend fun classifyReadBackFacts(userPrompt: String): List<DeviceFact> = withContext(Dispatchers.IO) {
+        val ctx = context
+        if (ctx != null && PulsePreferences.isAirgapMode(ctx)) {
+            return@withContext emptyList()
+        }
+        val apiKey = getEffectiveApiKey()
+        if (apiKey.isNullOrBlank()) {
+            return@withContext emptyList()
+        }
+        val activeService = getEffectiveService()
+
+        val factNames = DeviceFact.values().joinToString(", ") { it.name }
+        val systemPrompt = """
+            You classify requests for Pulse, an Android phone-control agent.
+            Decide whether the user's request is a QUESTION about the current state of the
+            phone it runs on, as opposed to an ACTION to perform on the phone or in an app.
+            - "Turn off bluetooth" is an action -> NONE. "Is bluetooth on?" is a question -> BLUETOOTH.
+            - "Set an alarm for 7" -> NONE. "How much battery do I have left?" -> BATTERY.
+            - "Call the last person who phoned me" is an action -> NONE.
+              "Who called me today?" is a question -> CALL_LOG.
+            - Questions answerable from general knowledge ("what's the capital of France") -> NONE.
+            Reply with ONLY a comma-separated list of applicable fact names chosen from:
+            $factNames
+            or the single word NONE when the request is not a device-state question.
+            Never answer the question itself.
+        """.trimIndent()
+
+        val request = GeminiRequest(
+            contents = listOf(GeminiContent(parts = listOf(GeminiPart(text = "Request: $userPrompt")))),
+            systemInstruction = GeminiContent(parts = listOf(GeminiPart(text = systemPrompt))),
+            generationConfig = GeminiGenerationConfig(temperature = 0f)
+        )
+
+        for (model in orderedModels()) {
+            try {
+                val response = activeService.generateContent(model = model, apiKey = apiKey, request = request)
+                if (response.error != null) continue
+                val text = response.candidates?.firstOrNull()?.content?.parts
+                    ?.firstOrNull { !it.text.isNullOrBlank() }?.text ?: continue
+                preferredModel = model
+                return@withContext parseFactList(text)
+            } catch (e: HttpException) {
+                Log.e(tag, "Read-back classification HttpException for model $model (${e.code()})")
+                if (e.code() == 402) {
+                    Log.w(tag, "classifyReadBackFacts: Prepayment credits depleted (HTTP 402).")
+                    break
+                }
+            } catch (e: Exception) {
+                Log.e(tag, "Read-back classification failed for model $model: ${e.message}")
+            }
+        }
+        emptyList()
+    }
+
+    /**
+     * Parses the classifier's constrained output ("BATTERY, TIME" or "NONE").
+     * Matching enum names against our own declared output vocabulary is not
+     * intent parsing — the ban is on parsing USER intent with keywords.
+     */
+    private fun parseFactList(text: String): List<DeviceFact> {
+        val known = DeviceFact.values().associateBy { it.name }
+        return text.uppercase()
+            .split(Regex("[^A-Z_]+"))
+            .mapNotNull { known[it] }
+            .distinct()
+    }
+
+    /**
      * Drops narration-only steps the runner cannot perform ("Understanding
      * request", "Checking availability"). The run used to halt on the first one
      * and report failure; now the plan keeps only executable vocabulary and the
@@ -309,31 +649,58 @@ class GeminiAgentPlanner(
      */
     private fun sanitizeSteps(raw: List<String>): List<String> {
         if (raw.isEmpty()) return listOf("Executing requested instruction")
-        val kept = raw.map { it.trim() }.filter { it.isNotBlank() }.filter { step ->
-            val l = step.lowercase()
-            l.contains("firewall check") ||
-                l.startsWith("call ") || l.startsWith("dial ") ||
-                l.startsWith("open ") || l.startsWith("launch ") ||
-                l.startsWith("search for") || l.startsWith("searching for") ||
-                l.startsWith("type ") || l.startsWith("tap ") ||
-                l.startsWith("click ") || l.startsWith("long-press") ||
-                l.startsWith("long press") || l.startsWith("scroll") ||
-                l.startsWith("press ") || l.startsWith("open notification") ||
-                l.startsWith("open quick") || l.startsWith("open recent") ||
-                l.startsWith("read screen") || l.startsWith("take screenshot") ||
-                l.startsWith("send sms") || l.startsWith("compose email") ||
-                l.startsWith("create contact") || l.startsWith("setting alarm") ||
-                l.startsWith("start ") || l == "send" || l.startsWith("send ") ||
-                l.contains("flashlight") || l.contains("torch") ||
-                l.contains("volume") || l.contains("brightness") ||
-                l.contains("do not disturb") || l.contains("timer") ||
-                l.contains("alarm") || l.startsWith("media:") ||
-                l.startsWith("open url") || l.startsWith("open app info") ||
-                l.startsWith("uninstall") || l.contains("applying requested change") ||
-                l.contains("permission") || l.startsWith("enable ") ||
-                l.startsWith("schedule ") || l.startsWith("locate ") ||
-                l.startsWith("resolve ") || l.startsWith("dispatch ")
-        }
+        val kept = raw.map { it.trim() }.filter { it.isNotBlank() }
+            .filter { step -> isExecutableStep(step.lowercase()) }
         return kept.ifEmpty { listOf("Executing requested instruction") }
     }
+
+    /**
+     * The executable-vocabulary check, applied to OUR OWN structured planner
+     * output — prefix matching on model output we prompted for is fine; the ban
+     * is on parsing USER intent with keywords. Covers the colon-payload forms
+     * ("Call: …", "Type: …", "Tap: …") the system prompt now mandates, plus the
+     * legacy space-separated forms the model still sometimes emits. Must stay
+     * in step with MobileActionExecutor.
+     *
+     * The shape guards matter as much as the vocabulary: a small local model
+     * can answer a decide-loop prompt with a whole JSON plan blob or an XML
+     * <thinking> ramble instead of one line. Such blobs always *mention* an
+     * action word ("volume", "tap") mid-text, so without the guards they pass
+     * the contains checks below, become the "step", and the loop never
+     * converges. A real step is one short line, never JSON/XML.
+     */
+    private fun isExecutableStep(l: String): Boolean {
+        val t = l.trim()
+        if (t.startsWith("{") || t.startsWith("[") || t.startsWith("<")) return false
+        if (t.length > 300) return false
+        return t.contains("firewall check") ||
+            t.startsWith("call:") || t.startsWith("call ") || t.startsWith("dial ") ||
+            t.startsWith("open ") || t.startsWith("launch ") ||
+            t.startsWith("search for") || t.startsWith("searching for") ||
+            t.startsWith("type:") || t.startsWith("type ") ||
+            t.startsWith("tap:") || t.startsWith("tap ") ||
+            t.startsWith("click:") || t.startsWith("click ") ||
+            t.startsWith("swipe:") || t.startsWith("swipe ") ||
+            t.startsWith("long-press") || t.startsWith("long press") || t.startsWith("scroll") ||
+            t.startsWith("press ") || t.startsWith("open notification") ||
+            t.startsWith("open quick") || t.startsWith("open recent") ||
+            t.startsWith("read screen") || t.startsWith("take screenshot") ||
+            t.startsWith("navigate ") || t.startsWith("navigation ") ||
+            t.startsWith("take a photo") || t.startsWith("take a selfie") ||
+            t.startsWith("take a picture") ||
+            t.startsWith("send sms") || t.startsWith("compose email") ||
+            t.startsWith("create contact") || t.startsWith("setting alarm") ||
+            t.startsWith("start ") || t == "send" || t.startsWith("send ") ||
+            t.startsWith("set volume") || t.startsWith("set brightness") ||
+            t.contains("flashlight") || t.contains("torch") ||
+            t.contains("volume") || t.contains("brightness") ||
+            t.contains("do not disturb") || t.contains("timer") ||
+            t.contains("alarm") || t.startsWith("media:") ||
+            t.startsWith("open url") || t.startsWith("open app info") ||
+            t.startsWith("uninstall") || t.contains("applying requested change") ||
+            t.contains("permission") || t.startsWith("enable ") ||
+            t.startsWith("schedule ") || t.startsWith("locate ") ||
+            t.startsWith("resolve ") || t.startsWith("dispatch ")
+    }
+
 }

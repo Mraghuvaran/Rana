@@ -166,6 +166,26 @@ fun auroraBrush(
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Semantic tones
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The five semantic roles a component can ask for. Components ask for a tone, never a colour,
+ * so the two climates can re-tune signals without every screen being rewritten.
+ */
+enum class AuroraTone { SKY, CAUTION, SAFE, DANGER, MAGENTA, LILAC }
+
+/** Resolves a semantic tone against the active climate. */
+fun AuroraColors.tone(tone: AuroraTone): Color = when (tone) {
+    AuroraTone.SKY -> sky
+    AuroraTone.CAUTION -> caution
+    AuroraTone.SAFE -> safe
+    AuroraTone.DANGER -> danger
+    AuroraTone.MAGENTA -> gate
+    AuroraTone.LILAC -> lilac
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Theme holder
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -182,6 +202,10 @@ data class AuroraColors(
     val caution: Color = SignalCaution,
     val danger: Color = SignalDanger,
     val sky: Color = SignalSky,
+    /** Gate held for the user. Distinct from [danger] so "waiting on you" never reads as "it failed". */
+    val gate: Color = SignalMagenta,
+    /** Model voice. */
+    val lilac: Color = SignalLilac,
     val isDark: Boolean = true
 )
 
@@ -199,6 +223,8 @@ val AuroraDaylightColors = AuroraColors(
     caution = Color(0xFFB87309),
     danger = Color(0xFFD63B40),
     sky = SignalSky,
+    gate = Color(0xFFB03FA1),
+    lilac = Color(0xFF7B5494),
     isDark = false
 )
 

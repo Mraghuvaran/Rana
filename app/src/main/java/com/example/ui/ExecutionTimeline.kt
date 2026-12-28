@@ -8,7 +8,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mobilerun.ExecutionStep
 import com.example.mobilerun.StepState
+import com.example.ui.theme.AuroraTone
 import com.example.ui.theme.LocalAurora
 import com.example.ui.theme.auroraLabel
+import com.example.ui.theme.rememberReduceMotion
 
 /**
  * The plan, rendered as a festival lineup.
@@ -59,25 +58,12 @@ fun ExecutionTimeline(
 ) {
     val au = LocalAurora.current
 
-    val pulse = rememberInfiniteTransition(label = "LineupPulse")
-    val liveAlpha by pulse.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "liveAlpha"
-    )
-
     val done = steps.count { it.state == StepState.COMPLETED }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(au.surface)
-            .border(1.dp, au.border, RoundedCornerShape(18.dp))
+            .auroraCard()
             .testTag("execution_timeline")
     ) {
         // Header — schedule title and progress counter.
@@ -89,7 +75,7 @@ fun ExecutionTimeline(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text(text = "PLAN", style = auroraLabel(9), color = au.textMuted)
+                AuroraSectionLabel("PLAN")
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = "$done of ${steps.size} steps",
@@ -99,24 +85,13 @@ fun ExecutionTimeline(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(au.raised)
-                    .clickable { onStopTask() }
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
-                    .testTag("timeline_stop_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Stop,
-                    contentDescription = "Stop",
-                    tint = au.danger,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(text = "STOP", style = auroraLabel(9), color = au.danger)
-            }
+            AuroraChip(
+                text = "STOP",
+                onClick = onStopTask,
+                tone = AuroraTone.DANGER,
+                leadingDot = au.danger,
+                modifier = Modifier.testTag("timeline_stop_button")
+            )
         }
 
         Box(
@@ -128,7 +103,14 @@ fun ExecutionTimeline(
 
         Column {
             steps.forEachIndexed { i, step ->
-                LineupRow(step = step, liveAlpha = liveAlpha)
+                if (step.state == StepState.RUNNING) {
+                    // The pulse is created inside the one branch that needs it, so a finished or
+                    // not-yet-started plan does not keep the frame clock awake forever, and a
+                    // still 1.0 is a complete reading when motion is reduced.
+                    LineupRow(step = step, liveAlpha = liveStepAlpha())
+                } else {
+                    LineupRow(step = step, liveAlpha = 1f)
+                }
                 if (i != steps.lastIndex) {
                     Box(
                         modifier = Modifier
@@ -141,6 +123,23 @@ fun ExecutionTimeline(
             }
         }
     }
+}
+
+/** The "now playing" breath for the running step: 0.45 ↔ 1.0, or a still 1.0 under reduced motion. */
+@Composable
+private fun liveStepAlpha(): Float {
+    val reduceMotion = rememberReduceMotion()
+    val transition = rememberInfiniteTransition(label = "LineupPulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "liveAlpha"
+    )
+    return if (reduceMotion) 1f else alpha
 }
 
 @Composable
@@ -218,7 +217,7 @@ private fun LineupRow(step: ExecutionStep, liveAlpha: Float) {
         // Set-order number, mono.
         Text(
             text = (step.index + 1).toString().padStart(2, '0'),
-            style = auroraLabel(9),
+            style = auroraLabel(AuroraDimens.TelemetrySp),
             color = au.textMuted
         )
 
@@ -247,7 +246,7 @@ private fun LineupRow(step: ExecutionStep, liveAlpha: Float) {
 
         Text(
             text = stateWord,
-            style = auroraLabel(9),
+            style = auroraLabel(AuroraDimens.TelemetrySp),
             color = stateColor,
             modifier = Modifier.alpha(if (isLive) liveAlpha else 1f)
         )

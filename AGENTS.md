@@ -57,11 +57,17 @@ $GRADLE :app:assembleDebug --no-configuration-cache --console=plain
 ```
 user input (voice orb / mic FAB / text field)
   → AgentOrchestrator.processPrompt()
-      → TaskPlanner.planAsync()            # Gemini LLM, else rule engine
+      → TaskPlanner.planAsync()            # Read-backs: answered from sensors via DeviceStateReader.
+                                           # Actions: Gemini LLM planning first; if offline,
+                                           # network down, or quota depleted (HTTP 402), falls
+                                           # back to on-device rule engine (plan()).
       → AgentTask (plannedSteps: List<String>, readBackFacts)
       → ActionFirewall.evaluate()          # RequiresConfirmation / Blocked / Allowed
-      → MobilerunExecutionEngine.start()   # maps strings → ExecutionStep, runs them
-          → MobileActionExecutor.executeStepAction()  # intents + accessibility
+      → runAgentLoop()                     # decide → act → observe:
+          → GeminiAgentPlanner.decideNextStep(goal, history, deviceSummary)
+          → on null/offline: executes static plan via MobilerunExecutionEngine.start()
+          → per-step firewall gate → MobilerunExecutionEngine.executeSingleStep()
+          → result appended to history; FAILED: results stay failed
       → statusMessage + speechEngine.speak()
 ```
 
@@ -132,9 +138,9 @@ use `adb exec-out screencap -p` and a vision-capable subagent instead.
 ## Gotchas already learned (do not re-learn)
 
 - The planner's `modelChain` walks `gemini-3.x-flash` variants top-down on 503
-  ("high demand") and falls back to the on-device rule engine when all fail —
-  verified live 2026-09-21 (`3.8`→`3.7`→`3.6` 503, `3.5` answered). Native-audio /
-  `*-live` models reject `generateContent` (WebSocket-only); check before changing.
+  ("high demand") and falls back to the on-device rule engine when models fail or
+  return 402/offline — verified live 2026-09-21 (`3.8`→`3.7`→`3.6` 503, `3.5` answered).
+  Native-audio / `*-live` models reject `generateContent` (WebSocket-only); check before changing.
 - OkHttp logging must never print `?key=`. `GeminiApiClient` wraps the
   `HttpLoggingInterceptor` logger with a `([?&]key=)` redactor for exactly this.
 - `queryIntentActivities` on API 30+ needs the `<queries>` block in the manifest
@@ -146,7 +152,8 @@ use `adb exec-out screencap -p` and a vision-capable subagent instead.
 - `MobilerunExecutionEngine` is constructed with a nullable `Context`; if null,
   all intent paths degrade. `MainActivity` passes `this` — keep it that way.
 - The Live WebSocket is used for speech synthesis only; the agent turn goes
-  through `GeminiAgentPlanner` REST + rule engine. Live tool callbacks
+  through `GeminiAgentPlanner` REST (`planWithLLM`, `decideNextStep`,
+  `classifyReadBackFacts`). Live tool callbacks
   (`onToolCallReceived` etc.) are declared but unwired.
 - `Greeting(name)` in `MainActivity.kt` is retained for test compatibility.
 - Setting a timer needs the `com.android.alarm.permission.SET_ALARM` (normal)
@@ -155,10 +162,15 @@ use `adb exec-out screencap -p` and a vision-capable subagent instead.
   though the Clock app handled the intent fine.
 - **Planner steps are dispatched on their literal text.** A step that only narrates
   ("Understanding request", "Checking availability", "Verifying the change") has no
-  handler, so the run halts on the *first* one. The Gemini system prompt spells out
-  the executable vocabulary (`Call …`, `Open …`, `Search for …`, `Tap <label>`,
-  `FIREWALL CHECK: …`) and the rule-engine plans are pruned to match — keep both in
-  step with `MobileActionExecutor` when adding a capability.
+  handler — `sanitizeSteps`/`isExecutableStep` drop it before it can halt a run.
+  The Gemini system prompts (turn planning AND `decideNextStep`) spell out the
+  executable vocabulary with MANDATORY colon payloads (`Call: <name>`,
+  `Navigate to: <destination>`, `Search for: <query>`, `Type: <text>`,
+  `Tap: <label>`, `Open <app>`, `Set volume/brightness to <n>%`, `Take a photo`,
+  `Take a selfie`, `FIREWALL CHECK: …`). The executor parses ONLY those colon
+  payloads — it never NLP-parses user text (no verb lists, no regex intent
+  extraction; user intent is the agent's job). Keep prompts, sanitize prefix
+  list, and `MobileActionExecutor` in step when adding a capability.
 - Whatever follows a colon in a `Search`/`Type` step is what gets typed; without a
   colon the step inherits `payloadPreview`. That is what lets
   `"Search for contact: Rahul"` type the contact instead of the message body.

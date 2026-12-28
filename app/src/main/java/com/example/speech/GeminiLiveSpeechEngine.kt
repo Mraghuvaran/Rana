@@ -3,6 +3,7 @@ package com.example.speech
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -10,6 +11,7 @@ import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.agent.PulsePreferences
 import com.example.gemini.GeminiApiClient
 import com.example.gemini.GeminiApiService
 import com.example.gemini.GeminiContent
@@ -33,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -171,7 +174,15 @@ class GeminiLiveSpeechEngine(
             return
         }
         try {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+            val recognizer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                Log.i(tag, "Initializing hardware on-device SpeechRecognizer (Galaxy AI / on-device speech model)")
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            speechRecognizer = recognizer.apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         _isListening.value = true
@@ -232,8 +243,11 @@ class GeminiLiveSpeechEngine(
         _transcript.value = ""
         _isListening.value = true
 
-        // Engage Multimodal Live bidirectional streaming
-        liveClient.startLiveSession()
+        val preferOnDevice = PulsePreferences.isPreferOnDeviceVoice(context)
+        if (!preferOnDevice) {
+            // Engage Multimodal Live bidirectional streaming
+            liveClient.startLiveSession()
+        }
 
         recognitionDeferred = CompletableDeferred()
         val deferred = recognitionDeferred!!
@@ -246,6 +260,8 @@ class GeminiLiveSpeechEngine(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    // Request offline on-device speech model (Samsung Galaxy AI / on-device speech packs)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
@@ -256,24 +272,28 @@ class GeminiLiveSpeechEngine(
         // Resolve from either source so a silent platform recognizer cannot hang the turn.
         // Ignore replayed values left over from earlier turns.
         val baselineLive = liveClient.liveTranscript.value
-        val liveBridge = coroutineScope.launch {
-            liveClient.liveTranscript.collect { full ->
-                if (full.isNotBlank() && full != baselineLive && _isListening.value && deferred.isActive) {
-                    deferred.complete(full)
+        val liveBridge = if (!preferOnDevice) {
+            coroutineScope.launch {
+                liveClient.liveTranscript.collect { full ->
+                    if (full.isNotBlank() && full != baselineLive && _isListening.value && deferred.isActive) {
+                        deferred.complete(full)
+                    }
                 }
             }
-        }
+        } else null
 
         val result = try {
             // Bounded wait, never hang. Falls back to whatever partial exists.
             withTimeoutOrNull(30_000L) { deferred.await() } ?: _partialTranscript.value
         } finally {
-            liveBridge.cancel()
+            liveBridge?.cancel()
             _isListening.value = false
             audioSimulationJob?.cancel()
             _audioLevel.value = 0f
-            // Release the mic loop so AudioRecord never stays hot after the turn.
-            liveClient.stopRecordingLoop()
+            if (!preferOnDevice) {
+                // Release the mic loop so AudioRecord never stays hot after the turn.
+                liveClient.stopRecordingLoop()
+            }
             if (deferred.isActive) {
                 deferred.complete(_partialTranscript.value)
             }
@@ -287,10 +307,12 @@ class GeminiLiveSpeechEngine(
             _isSpeaking.value = true
         }
 
-        val apiKey = BuildConfig.GEMINI_API_KEY
+        val preferOnDevice = PulsePreferences.isPreferOnDeviceVoice(context)
+        val customKey = PulsePreferences.getCustomApiKey(context)
+        val apiKey = if (!customKey.isNullOrBlank()) customKey else BuildConfig.GEMINI_API_KEY
         var playedWithGemini = false
 
-        if (!apiKey.isNullOrBlank() && apiKey != "MY_GEMINI_API_KEY") {
+        if (!preferOnDevice && !apiKey.isNullOrBlank() && apiKey != "MY_GEMINI_API_KEY") {
             // First try Multimodal Live WebSocket stream if connected
             if (liveClient.connectionState.value == LiveConnectionState.STREAMING) {
                 liveClient.sendTextMessage(text)
@@ -447,25 +469,25 @@ class GeminiLiveSpeechEngine(
                     tts.setOnUtteranceProgressListener(object :
                         android.speech.tts.UtteranceProgressListener() {
                         override fun onDone(id: String?) {
-                            if (cont.isActive) cont.resume(true) {}
+                            if (cont.isActive) cont.resume(true)
                         }
                         override fun onError(id: String?) {
-                            if (cont.isActive) cont.resume(false) {}
+                            if (cont.isActive) cont.resume(false)
                         }
                         @Deprecated("Deprecated in Java")
                         override fun onError(id: String?, errorCode: Int) {
-                            if (cont.isActive) cont.resume(false) {}
+                            if (cont.isActive) cont.resume(false)
                         }
                         override fun onStart(id: String?) { }
                     })
                     val params = android.os.Bundle()
                     val queued = tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, params, utteranceId)
                     if (queued != android.speech.tts.TextToSpeech.SUCCESS) {
-                        if (cont.isActive) cont.resume(false) {}
+                        if (cont.isActive) cont.resume(false)
                     }
                 } catch (e: Exception) {
                     Log.w(tag, "Platform TTS speak failed: ${e.message}")
-                    if (cont.isActive) cont.resume(false) {}
+                    if (cont.isActive) cont.resume(false)
                 }
                 cont.invokeOnCancellation {
                     try { tts.stop() } catch (_: Exception) { }
@@ -486,17 +508,53 @@ class GeminiLiveSpeechEngine(
                 val tts = android.speech.tts.TextToSpeech(context.applicationContext ?: context) { status ->
                     platformTtsReady = status == android.speech.tts.TextToSpeech.SUCCESS
                     if (platformTtsReady) {
-                        try {
-                            platformTts?.language = Locale.getDefault()
-                        } catch (_: Exception) { }
+                        configureOptimalOnDeviceVoice(platformTts)
                     }
-                    if (cont.isActive) cont.resume(platformTts) {}
+                    if (cont.isActive) cont.resume(platformTts)
                 }
                 platformTts = tts
             } catch (e: Exception) {
                 Log.w(tag, "Platform TTS init failed: ${e.message}")
-                if (cont.isActive) cont.resume(null) {}
+                if (cont.isActive) cont.resume(null)
             }
+        }
+    }
+
+    private fun configureOptimalOnDeviceVoice(tts: android.speech.tts.TextToSpeech?) {
+        if (tts == null) return
+        try {
+            val currentLocale = Locale.getDefault()
+            val availableVoices = tts.voices?.filter { voice ->
+                !voice.isNetworkConnectionRequired &&
+                (voice.locale.language == currentLocale.language)
+            }.orEmpty()
+
+            val bestVoice = availableVoices.maxByOrNull { voice ->
+                var score = 0
+                if (voice.quality >= android.speech.tts.Voice.QUALITY_HIGH) score += 20
+                if (voice.latency <= android.speech.tts.Voice.LATENCY_VERY_LOW) score += 10
+                else if (voice.latency <= android.speech.tts.Voice.LATENCY_LOW) score += 5
+                val nameLower = voice.name.lowercase()
+                if (nameLower.contains("neural") || nameLower.contains("samsung")) score += 15
+                if (nameLower.contains("natural")) score += 5
+                score
+            }
+
+            if (bestVoice != null) {
+                Log.i(tag, "Configured on-device neural voice: ${bestVoice.name} (locale=${bestVoice.locale})")
+                tts.voice = bestVoice
+            } else {
+                tts.language = currentLocale
+            }
+
+            tts.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        } catch (e: Exception) {
+            Log.w(tag, "Could not configure on-device voice: ${e.message}")
         }
     }
 

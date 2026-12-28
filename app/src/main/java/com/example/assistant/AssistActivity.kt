@@ -8,6 +8,8 @@ import androidx.activity.enableEdgeToEdge
 import com.example.agent.AgentOrchestrator
 import com.example.mcp.AgentRuntime
 import com.example.ui.AssistOverlay
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.PulseThemeType
 
 /**
  * Official Assist Activity invoked when the user triggers the assist action
@@ -31,10 +33,14 @@ class AssistActivity : ComponentActivity() {
         handleAssistTrigger(intent)
 
         setContent {
-            AssistOverlay(
-                orchestrator = orchestrator,
-                onDismiss = { finish() }
-            )
+            // The overlay draws from the same tokens as the console. Without this it falls back to
+            // whatever LocalAurora happens to default to, and the capsule and the app disagree.
+            MyApplicationTheme(themeType = PulseThemeType.AURORA) {
+                AssistOverlay(
+                    orchestrator = orchestrator,
+                    onDismiss = { finish() }
+                )
+            }
         }
     }
 

@@ -77,13 +77,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) {
-            // The console is going away for good; the bridge stays listening but
-            // reports the agent as unavailable rather than pointing at a dead one.
-            AgentRuntime.detach(orchestrator)
-            orchestrator.destroy()
+        if (orchestrator.state.value == com.example.agent.PulseState.LISTENING) {
+            speechEngine.stopListening()
         }
-        speechEngine.destroy()
     }
 }
 

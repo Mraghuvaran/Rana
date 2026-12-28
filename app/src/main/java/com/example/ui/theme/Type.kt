@@ -5,6 +5,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -36,10 +37,22 @@ val JetBrainsMonoFamily = FontFamily(
 /** Telemetry label: small, uppercase, wide-tracked. Used for every state word. */
 fun auroraLabel(size: Int = 10): TextStyle = TextStyle(
     fontFamily = JetBrainsMonoFamily,
-    fontSize = size.sp,
-    letterSpacing = 0.14.em,
+    fontSize = size.coerceAtLeast(TelemetryFloorSp).sp,
+    letterSpacing = TelemetryTracking,
     fontWeight = FontWeight.Medium
 )
+
+/**
+ * Smallest type the console is allowed to draw, and the tracking that goes with it.
+ *
+ * Telemetry used to be drawn at 8–9sp "because it is machine text". Mono at that size is not
+ * readable, and it contradicted this file's own `labelSmall` (10sp). Call sites may still ask for
+ * a smaller size — the floor is applied here so one change holds the whole system.
+ */
+const val TelemetryFloorSp: Int = 10
+
+/** Relative tracking. Must stay in `em`: a value in `sp` silently overrides this at the call site. */
+val TelemetryTracking: TextUnit = 0.14.em
 
 /** Serif display style for greetings and headlines. */
 fun auroraDisplay(size: Int = 40): TextStyle = TextStyle(

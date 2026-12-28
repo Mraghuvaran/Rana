@@ -136,6 +136,37 @@ object DeviceStateReader {
     fun compose(facts: List<DeviceFact>, context: Context): String =
         facts.map { value(it, context) }.joinToString(" ")
 
+    /**
+     * A compact, machine-facing snapshot of the device for the agent loop's
+     * observe phase. Every value is a real read; anything the platform will not
+     * report is rendered as "unknown", never a plausible-looking constant.
+     */
+    fun summary(context: Context): String {
+        val (percent, charging) = batteryState(context)
+        val battery = when {
+            percent == null || percent < 0 -> "unknown"
+            charging -> "$percent% (charging)"
+            else -> "$percent%"
+        }
+        val svc = PulseAccessibilityService.instance.value
+        val screenState = svc?.getScreenState()
+        return buildString {
+            append("Time: ").append(time(context)).append(". ")
+            append("Battery: ").append(battery).append(". ")
+            append("Network: ").append(if (isNetworkAvailable(context)) "online" else "offline").append(". ")
+            if (screenState != null) {
+                append("Current Screen: ").append(screenState.summary).append(". ")
+            } else {
+                val foreground = PulseAccessibilityService.foregroundPackage.value
+                append("Foreground app: ").append(if (foreground.isNullOrBlank()) "unknown" else foreground).append(". ")
+            }
+            append("Device locked: ").append(if (isDeviceLocked(context)) "yes" else "no").append(". ")
+            append("Screen control: ")
+                .append(if (PulseAccessibilityService.isAccessibilityEnabled(context)) "available" else "unavailable")
+                .append(".")
+        }
+    }
+
     // ---------------------------------------------------------------- readers
 
     fun time(context: Context): String =

@@ -108,8 +108,20 @@ class GeminiMultimodalLiveClient(
     var onToolCallReceived: ((List<LiveFunctionCall>) -> Unit)? = null
     var onTranscriptionUpdate: ((String, Boolean) -> Unit)? = null
 
+    private val airgapInterceptor = okhttp3.Interceptor { chain ->
+        val host = chain.request().url.host
+        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2"
+        val appCtx = com.example.mcp.AgentRuntime.context
+        val isAirgap = appCtx == null || com.example.agent.PulsePreferences.isAirgapMode(appCtx)
+        if (isAirgap && !isLoopback) {
+            throw java.io.IOException("AIR-GAP ACTIVE: Outbound WebSocket connection to $host blocked. Zero audio leaves this device.")
+        }
+        chain.proceed(chain.request())
+    }
+
     // OkHttp & Moshi
     private val okHttpClient = OkHttpClient.Builder()
+        .addInterceptor(airgapInterceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS) // Keep-alive for streaming
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -157,6 +169,13 @@ class GeminiMultimodalLiveClient(
      * Start the Multimodal Live bidirectional session.
      */
     fun startLiveSession() {
+        val appCtx = com.example.mcp.AgentRuntime.context
+        if (appCtx != null && com.example.agent.PulsePreferences.isAirgapMode(appCtx)) {
+            Log.i(tag, "Air-gap mode active: skipping live WebSocket session to ensure zero data leaves the device.")
+            _connectionState.value = LiveConnectionState.DISCONNECTED
+            return
+        }
+
         if (_connectionState.value == LiveConnectionState.CONNECTING ||
             _connectionState.value == LiveConnectionState.CONNECTED ||
             _connectionState.value == LiveConnectionState.STREAMING

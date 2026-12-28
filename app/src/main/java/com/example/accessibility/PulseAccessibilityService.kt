@@ -4,13 +4,19 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,9 +29,22 @@ data class UiElementInfo(
     val viewId: String?,
     val isClickable: Boolean,
     val bounds: Rect,
-    val className: String
-)
+    val className: String,
+    val isChecked: Boolean = false,
+    val isCheckable: Boolean = false,
+    val isSelected: Boolean = false,
+    val isEditable: Boolean = false,
+    val isEnabled: Boolean = true,
+    val isFocused: Boolean = false
+) {
+    val effectiveLabel: String
+        get() = (text?.takeIf { it.isNotBlank() }
+            ?: contentDescription?.takeIf { it.isNotBlank() }
+            ?: viewId?.substringAfterLast('/')?.replace('_', ' ')?.takeIf { it.isNotBlank() }
+            ?: "").trim()
+}
 
+@Suppress("DEPRECATION")
 class PulseAccessibilityService : AccessibilityService() {
 
     companion object {
@@ -64,6 +83,11 @@ class PulseAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         Log.i(TAG, "PulseAccessibilityService connected and active")
         _instance.value = this
+        try {
+            com.example.ui.floating.FloatingOrbManager.attach(this)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to attach FloatingOrbManager: ${e.message}")
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -81,6 +105,9 @@ class PulseAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "PulseAccessibilityService destroyed")
+        try {
+            com.example.ui.floating.FloatingOrbManager.detach()
+        } catch (_: Exception) { }
         if (_instance.value == this) {
             _instance.value = null
         }
@@ -103,11 +130,26 @@ class PulseAccessibilityService : AccessibilityService() {
             val rect = Rect()
             node.getBoundsInScreen(rect)
 
-            val text = node.text?.toString()
+            var text = node.text?.toString()
             val contentDesc = node.contentDescription?.toString()
             val viewId = try { node.viewIdResourceName } catch (_: Exception) { null }
 
-            if (!text.isNullOrBlank() || !contentDesc.isNullOrBlank() || node.isClickable) {
+            // Inherit text from child views for compound buttons/clickable containers
+            if (node.isClickable && text.isNullOrBlank() && contentDesc.isNullOrBlank()) {
+                val childText = findFirstChildText(node, maxDepth = 2)
+                if (!childText.isNullOrBlank()) {
+                    text = childText
+                }
+            }
+
+            val isChecked = try { node.isChecked } catch (_: Exception) { false }
+            val isCheckable = try { node.isCheckable } catch (_: Exception) { false }
+            val isSelected = try { node.isSelected } catch (_: Exception) { false }
+            val isEditable = try { node.isEditable } catch (_: Exception) { false }
+            val isEnabled = try { node.isEnabled } catch (_: Exception) { true }
+            val isFocused = try { node.isFocused } catch (_: Exception) { false }
+
+            if (!text.isNullOrBlank() || !contentDesc.isNullOrBlank() || node.isClickable || isCheckable || isEditable) {
                 list.add(
                     UiElementInfo(
                         text = text,
@@ -115,7 +157,13 @@ class PulseAccessibilityService : AccessibilityService() {
                         viewId = viewId,
                         isClickable = node.isClickable,
                         bounds = rect,
-                        className = node.className?.toString() ?: ""
+                        className = node.className?.toString() ?: "",
+                        isChecked = isChecked,
+                        isCheckable = isCheckable,
+                        isSelected = isSelected,
+                        isEditable = isEditable,
+                        isEnabled = isEnabled,
+                        isFocused = isFocused
                     )
                 )
             }
@@ -127,14 +175,77 @@ class PulseAccessibilityService : AccessibilityService() {
                     traverseHierarchy(child, list, depth + 1)
                 } catch (_: Exception) {
                 } finally {
-                    // getChild() returns a new reference the caller owns; recycle the
-                    // ones we don't hand out. Nodes added to `out` lists are NOT
-                    // recycled here — their owner recycles after use.
-                    // traverseHierarchy copies only strings, so its children are safe.
                     try { child?.recycle() } catch (_: Exception) { }
                 }
             }
         } catch (_: Exception) { }
+    }
+
+    private fun findFirstChildText(node: AccessibilityNodeInfo, maxDepth: Int): String? {
+        if (maxDepth <= 0) return null
+        for (i in 0 until node.childCount) {
+            val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+            try {
+                val t = child.text?.toString()?.trim()
+                if (!t.isNullOrBlank()) return t
+                val cd = child.contentDescription?.toString()?.trim()
+                if (!cd.isNullOrBlank()) return cd
+                val recurse = findFirstChildText(child, maxDepth - 1)
+                if (!recurse.isNullOrBlank()) return recurse
+            } finally {
+                try { child.recycle() } catch (_: Exception) { }
+            }
+        }
+        return null
+    }
+
+    data class ScreenState(
+        val appLabel: String,
+        val packageName: String,
+        val activeWindowType: String,
+        val focusedLabel: String?,
+        val selectedTab: String?,
+        val interactiveElements: List<UiElementInfo>,
+        val summary: String
+    )
+
+    fun getScreenState(): ScreenState {
+        val root = rootInActiveWindow
+        val pkg = foregroundPackage.value ?: root?.packageName?.toString().orEmpty()
+        val appLabel = runCatching {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrNull() ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+
+        val elements = getVisibleElements()
+        val focused = elements.firstOrNull { it.isFocused }?.effectiveLabel
+        val selectedTab = elements.firstOrNull { it.isSelected }?.effectiveLabel
+
+        val summary = buildString {
+            append("Foreground: ").append(appLabel)
+            if (!selectedTab.isNullOrBlank()) append(" (Tab: $selectedTab)")
+            if (!focused.isNullOrBlank()) append(", Focused: \"$focused\"")
+            val toggles = elements.filter { it.isCheckable }
+            if (toggles.isNotEmpty()) {
+                val toggleDesc = toggles.take(4).joinToString(", ") {
+                    "\"${it.effectiveLabel}\": ${if (it.isChecked) "ON" else "OFF"}"
+                }
+                append(". Toggles: [").append(toggleDesc).append("]")
+            }
+            val keyActions = elements.filter { it.isClickable && !it.isCheckable && it.effectiveLabel.isNotBlank() }
+            if (keyActions.isNotEmpty()) {
+                append(". Key controls: [").append(keyActions.take(8).joinToString(", ") { it.effectiveLabel }).append("]")
+            }
+        }
+
+        return ScreenState(
+            appLabel = appLabel,
+            packageName = pkg,
+            activeWindowType = if (root?.className?.contains("Dialog", true) == true) "Dialog" else "Application",
+            focusedLabel = focused,
+            selectedTab = selectedTab,
+            interactiveElements = elements,
+            summary = summary
+        )
     }
 
     /**
@@ -503,5 +614,80 @@ class PulseAccessibilityService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
             } else false
         } catch (_: Exception) { false }
+    }
+
+    /**
+     * Captures the current screen in memory via Android 11+ (API 30+) Accessibility API.
+     * Does not trigger camera sounds, permission dialogs, or gallery writes.
+     */
+    suspend fun captureScreenBitmap(): Bitmap? = suspendCancellableCoroutine { continuation ->
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            continuation.resume(null)
+            return@suspendCancellableCoroutine
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                executor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshotResult: ScreenshotResult) {
+                        try {
+                            val hardwareBuffer = screenshotResult.hardwareBuffer
+                            val colorSpace = screenshotResult.colorSpace
+                            val bmp = Bitmap.wrapHardwareBuffer(hardwareBuffer, colorSpace)
+                            val softwareCopy = bmp?.copy(Bitmap.Config.ARGB_8888, false)
+                            hardwareBuffer.close()
+                            executor.shutdown()
+                            if (continuation.isActive) continuation.resume(softwareCopy)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to copy screenshot bitmap", e)
+                            executor.shutdown()
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "takeScreenshot failed with code $errorCode")
+                        executor.shutdown()
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "takeScreenshot invocation error", e)
+            executor.shutdown()
+            if (continuation.isActive) continuation.resume(null)
+        }
+    }
+
+    /**
+     * Compresses and downscales a bitmap to JPEG Base64 string for VLM inference.
+     */
+    fun compressBitmapToBase64(bitmap: Bitmap, maxDim: Int = 800, quality: Int = 75): String? {
+        return try {
+            val width = bitmap.width
+            val height = bitmap.height
+            val scale = if (width > maxDim || height > maxDim) {
+                val maxSide = maxOf(width, height)
+                maxDim.toFloat() / maxSide
+            } else 1.0f
+
+            val targetW = (width * scale).toInt().coerceAtLeast(1)
+            val targetH = (height * scale).toInt().coerceAtLeast(1)
+
+            val scaled = if (scale < 1.0f) {
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            } else bitmap
+
+            val stream = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+            val bytes = stream.toByteArray()
+            if (scaled != bitmap) scaled.recycle()
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.e(TAG, "compressBitmapToBase64 failed", e)
+            null
+        }
     }
 }

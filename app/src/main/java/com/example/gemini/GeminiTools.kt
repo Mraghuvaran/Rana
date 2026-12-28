@@ -16,6 +16,19 @@ object GeminiTools {
 
     val allFunctionDeclarations = listOf(
         GeminiFunctionDeclaration(
+            name = "get_device_state",
+            description = "Reads live state of the device it runs on (battery, time, date, network, storage, bluetooth, foreground app, ringer, do-not-disturb, recent calls). Answers about the device MUST originate from this tool's real sensor snapshot, never from the model's own knowledge. Note: the snapshot itself is produced by DeviceStateReader on the read-back path (TaskPlanner → AgentTask.readBackFacts); this declaration names the capability in the tool vocabulary.",
+            parameters = GeminiFunctionSchema(
+                properties = mapOf(
+                    "fact" to GeminiPropertySchema(
+                        type = "STRING",
+                        description = "Which fact to read (e.g. 'battery', 'time', 'network'), or 'all' for a full snapshot"
+                    )
+                ),
+                required = listOf("fact")
+            )
+        ),
+        GeminiFunctionDeclaration(
             name = "call_contact",
             description = "Initiates a phone call to a named contact on the device.",
             parameters = GeminiFunctionSchema(

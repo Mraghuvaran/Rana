@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,13 +55,10 @@ import com.example.ui.theme.AuroraVoice
 import com.example.ui.theme.Cream
 import com.example.ui.theme.CreamMuted
 import com.example.ui.theme.InkBorder
-import com.example.ui.theme.InkRaised
 import com.example.ui.theme.InkSurface
-import com.example.ui.theme.SignalCaution
-import com.example.ui.theme.SignalDanger
-import com.example.ui.theme.SignalSafe
-import com.example.ui.theme.SignalSky
+import com.example.ui.theme.LocalAurora
 import com.example.ui.theme.auroraLabel
+import com.example.ui.theme.tone
 import kotlinx.coroutines.delay
 
 /**
@@ -76,6 +76,7 @@ fun AssistOverlay(
 ) {
     BackHandler { onDismiss() }
 
+    val au = LocalAurora.current
     val state by orchestrator.state.collectAsState()
     val statusMessage by orchestrator.statusMessage.collectAsState()
     val confirmationPrompt by orchestrator.confirmationPrompt.collectAsState()
@@ -189,28 +190,19 @@ fun AssistOverlay(
                                 .weight(1f)
                                 .padding(vertical = 2.dp)
                         ) {
-                            // Micro Status Header
+                            // Micro Status Header. One vocabulary shared with the console screen via
+                            // presentationFor(), so the same state is never called two different
+                            // words in two different places.
+                            val presentation = presentationFor(state)
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                val (dotColor, stateLabel) = when (state) {
-                                    PulseState.IDLE -> SignalSky to "READY"
-                                    PulseState.LISTENING -> SignalCaution to "LISTENING"
-                                    PulseState.THINKING -> SignalLilacColor to "PROCESSING"
-                                    PulseState.EXECUTING -> SignalCaution to "RUNNING PLAN"
-                                    PulseState.CONFIRMATION_REQUIRED -> SignalDanger to "NEEDS REVIEW"
-                                    PulseState.SUCCESS -> SignalSafe to "COMPLETED"
-                                    PulseState.ERROR -> SignalDanger to "ATTENTION"
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
+                                AuroraSignalDot(
+                                    color = au.tone(presentation.tone),
+                                    diameter = 6.dp
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = stateLabel,
-                                    style = auroraLabel(8),
+                                    text = presentation.label,
+                                    style = auroraLabel(AuroraDimens.TelemetrySp),
                                     color = CreamMuted
                                 )
                             }
@@ -250,20 +242,24 @@ fun AssistOverlay(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 lineHeight = 17.sp,
-                                modifier = Modifier.testTag("pulse_assist_overlay_text")
+                                // The overlay is the only thing on screen, and the user is often
+                                // looking at the app underneath it — so the caption announces the
+                                // state change rather than waiting to be found.
+                                modifier = Modifier
+                                    .semantics { liveRegion = LiveRegionMode.Polite }
+                                    .testTag("pulse_assist_overlay_text")
                             )
                         }
 
                         Spacer(Modifier.width(8.dp))
 
-                        // Close pill button
+                        // Close: 48dp of hit area wrapped around the 28dp pill, because this control
+                        // floats over somebody else's content and has to stay reachable one-handed.
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(AuroraDimens.TouchTarget)
                                 .clip(CircleShape)
-                                .background(InkSurface)
-                                .border(1.dp, InkBorder, CircleShape)
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     if (state == PulseState.LISTENING) {
                                         orchestrator.speechEngine.stopListening()
                                     }
@@ -271,51 +267,37 @@ fun AssistOverlay(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = CreamMuted,
-                                modifier = Modifier.size(14.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(InkSurface)
+                                    .border(1.dp, InkBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = CreamMuted,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
 
-                    // Optional Action Confirmation Buttons when intercepted by Firewall
+                    // The firewall gate. This is the surface the product exists for — a task
+                    // running over whatever app the user was in — so authorising must be the same
+                    // deliberate act as in the console: the sheet's hold, not a one-tap button.
+                    // A bare "CONFIRM" here would have made that hold a formality.
                     if (state == PulseState.CONFIRMATION_REQUIRED) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(InkSurface)
-                                    .border(1.dp, InkBorder, RoundedCornerShape(8.dp))
-                                    .clickable { orchestrator.cancelAction() }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "CANCEL",
-                                    style = auroraLabel(8),
-                                    color = CreamMuted
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(InkRaised)
-                                    .border(1.dp, SignalCaution, RoundedCornerShape(8.dp))
-                                    .clickable { orchestrator.confirmAction() }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "CONFIRM",
-                                    style = auroraLabel(8),
-                                    color = SignalCaution
-                                )
-                            }
+                        val prompt = confirmationPrompt
+                        if (prompt != null) {
+                            Spacer(Modifier.height(8.dp))
+                            ConfirmationSheet(
+                                prompt = prompt,
+                                onConfirm = { orchestrator.confirmAction() },
+                                onCancel = { orchestrator.cancelAction() }
+                            )
                         }
                     }
                 }
@@ -324,4 +306,3 @@ fun AssistOverlay(
     }
 }
 
-private val SignalLilacColor = Color(0xFFBE9CD3)

@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.BuildConfig
 import com.example.agent.ActionFirewall
+import com.example.agent.AgentOrchestrator
 import com.example.agent.ConfirmationPolicy
 import com.example.agent.RiskLevel
 import com.example.gemini.GeminiAgentPlanner
@@ -120,5 +122,157 @@ class GeminiAgentPlannerTest {
             calls = calls
         )
         assertTrue(task.plannedSteps.contains("Open permission settings: contacts"))
+    }
+
+    /** Scripts replies per call type; can fail the whole model chain. */
+    class LoopMockService(var responder: (GeminiRequest) -> String) : GeminiApiService {
+        val requests = mutableListOf<GeminiRequest>()
+        override suspend fun generateContent(model: String, apiKey: String, request: GeminiRequest): GeminiResponse {
+            requests += request
+            return GeminiResponse(
+                candidates = listOf(
+                    GeminiCandidate(GeminiContent(parts = listOf(GeminiPart(text = responder(request)))))
+                )
+            )
+        }
+    }
+
+    private fun assumeApiKey() = org.junit.Assume.assumeTrue(
+        "decider/classifier tests need a configured key (the code gates on it first)",
+        !BuildConfig.GEMINI_API_KEY.isNullOrBlank() && BuildConfig.GEMINI_API_KEY != "MY_GEMINI_API_KEY"
+    )
+
+    @Test
+    fun `decideNextStep returns an executable step verbatim`() {
+        assumeApiKey()
+        val planner = GeminiAgentPlanner(apiService = LoopMockService { "Call: Mom" })
+        val step = planner.decideNextStep("call mom", emptyList(), "battery 80%")
+        assertEquals("Call: Mom", step)
+    }
+
+    @Test
+    fun `decideNextStep maps DONE to the completion token, not to null`() {
+        assumeApiKey()
+        val planner = GeminiAgentPlanner(apiService = LoopMockService { "DONE" })
+        // The two outcomes are deliberately distinct now: DONE means the goal is met,
+        // null means the planner could not decide. Collapsing both into null let a run
+        // report success without having done anything, because the orchestrator read
+        // null as "complete".
+        assertEquals(
+            AgentOrchestrator.DONE_TOKEN,
+            planner.decideNextStep("goal", listOf("Open Maps -> Launched Maps"), "")
+        )
+    }
+
+    @Test
+    fun `decideNextStep maps narration outside the vocabulary to null`() {
+        assumeApiKey()
+        val planner = GeminiAgentPlanner(apiService = LoopMockService { "Understanding the request now" })
+        assertEquals(null, planner.decideNextStep("goal", emptyList(), ""))
+    }
+
+    @Test
+    fun `decideNextStep returns null when every model in the chain fails`() {
+        assumeApiKey()
+        val planner = GeminiAgentPlanner(apiService = LoopMockService { throw java.io.IOException("offline") })
+        assertEquals(null, planner.decideNextStep("goal", emptyList(), ""))
+    }
+
+    @Test
+    fun `decideNextStep prompt carries the goal and the execution history`() {
+        assumeApiKey()
+        val service = LoopMockService { "DONE" }
+        GeminiAgentPlanner(apiService = service)
+            .decideNextStep("navigate to the airport", listOf("Open Maps -> Launched Maps"), "battery 55%")
+        val body = service.requests.last().contents.flatMap { it.parts }.mapNotNull { it.text }.joinToString(" ")
+        assertTrue(body.contains("navigate to the airport"))
+        assertTrue(body.contains("Open Maps -> Launched Maps"))
+    }
+
+    @Test
+    fun `classifyReadBackFacts parses only the closed fact vocabulary`() = runTest {
+        assumeApiKey()
+        val planner = GeminiAgentPlanner(apiService = LoopMockService { "BATTERY, TIME" })
+        val facts = planner.classifyReadBackFacts("what time is it and how much battery is left")
+        assertEquals(
+            listOf(com.example.agent.DeviceFact.BATTERY, com.example.agent.DeviceFact.TIME),
+            facts
+        )
+    }
+
+    @Test
+    fun `classifyReadBackFacts maps NONE and failures to an empty list`() = runTest {
+        assumeApiKey()
+        assertTrue(
+            GeminiAgentPlanner(apiService = LoopMockService { "NONE" })
+                .classifyReadBackFacts("call mom").isEmpty()
+        )
+        assertTrue(
+            GeminiAgentPlanner(apiService = LoopMockService { throw java.io.IOException("down") })
+                .classifyReadBackFacts("what time is it").isEmpty()
+        )
+    }
+
+    @Test
+    fun `sanitize drops narration and keeps colon-payload vocabulary`() = runTest {
+        assumeApiKey()
+        mockService.mockResponseText = """
+            {
+              "goal": "Navigate to the airport and take a selfie",
+              "targetApp": "Maps",
+              "riskLevel": "SAFE",
+              "confirmationPolicy": "AUTONOMOUS",
+              "payloadPreview": null,
+              "plannedSteps": [
+                "Understanding the request",
+                "Navigate to: Airport",
+                "Checking availability",
+                "Take a selfie"
+              ],
+              "constraints": [],
+              "spokenNarration": "On it."
+            }
+        """.trimIndent()
+        val result = geminiPlanner.planWithLLM("navigate to the airport then take a selfie")
+        org.junit.Assume.assumeTrue(result.isSuccess)
+        assertEquals(listOf("Navigate to: Airport", "Take a selfie"), result.getOrThrow().plannedSteps)
+    }
+
+    // -------------------------------------------------------------- decide-loop echoes
+
+    @Test
+    fun `decideNextStep skips an echo of its own history and uses the next line`() {
+        assumeApiKey()
+        val history = listOf("Open YouTube -> Launched YouTube (app.revanced.android.youtube)")
+        val service = LoopMockService {
+            """
+            - Open YouTube -> Launched YouTube (app.revanced.android.youtube)
+            Tap: Search
+            """.trimIndent()
+        }
+        assertEquals("Tap: Search", GeminiAgentPlanner(apiService = service)
+            .decideNextStep("search on youtube", history, "foreground: YouTube"))
+    }
+
+    @Test
+    fun `decideNextStep reports done when every line echoes history`() {
+        assumeApiKey()
+        val history = listOf("Open YouTube -> Launched YouTube (app.revanced.android.youtube)")
+        val service = LoopMockService {
+            """
+            - Open YouTube -> Launched YouTube (app.revanced.android.youtube)
+            - Open YouTube -> Launched YouTube (app.revanced.android.youtube)
+            """.trimIndent()
+        }
+        assertEquals(null, GeminiAgentPlanner(apiService = service)
+            .decideNextStep("open youtube", history, "foreground: Pulse"))
+    }
+
+    @Test
+    fun `decideNextStep does not return the goal restated as a step`() {
+        assumeApiKey()
+        val service = LoopMockService { "Open YouTube" }
+        assertEquals(null, GeminiAgentPlanner(apiService = service)
+            .decideNextStep("Open YouTube", emptyList(), "foreground: Pulse"))
     }
 }

@@ -5,8 +5,10 @@ import android.os.Looper
 import android.util.Log
 import com.example.BuildConfig
 import com.example.accessibility.PulseAccessibilityService
+import com.example.agent.AgentOrchestrator
 import com.example.agent.DeviceStateReader
 import com.example.agent.PulseState
+import com.example.agent.ondevice.OnDeviceModelBench
 import com.example.mobilerun.MobileActionExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -417,6 +419,25 @@ object PulseMcpServer {
             )
         )
 
+        arr.put(
+            tool(
+                "bench_models", "Developer benchmark: time the on-device System 1 neural models on " +
+                    "this phone. Returns, per model file and thread count: load time, warmup runs, and " +
+                    "min/p50/p90/max latency for a single decision, split into tokenizer and inference " +
+                    "time, plus the decisions themselves and process memory. Input state is the live " +
+                    "screen unless a state string is supplied. Runs for minutes; the device must be " +
+                    "awake and unlocked. This is instrumentation, not a user feature.",
+                obj()
+                    .put("models", prop("array", "Model file names in the app's external files dir; omit for every .onnx staged"))
+                    .put("threads", prop("array", "CPU thread counts to try, e.g. [4, 8]"))
+                    .put("nnapi", prop("boolean", "Also allow the NNAPI execution provider (accelerator)"))
+                    .put("runs", prop("integer", "Measured runs per configuration (1-50, default 7)"))
+                    .put("warmup", prop("integer", "Warmup runs excluded from the stats (0-10, default 2)"))
+                    .put("goal", prop("string", "Goal used to build the state string from the live screen"))
+                    .put("state", prop("string", "Explicit state JSON to measure instead of the live screen"))
+            )
+        )
+
         return arr
     }
 
@@ -449,6 +470,7 @@ object PulseMcpServer {
                 "agent_status" -> textResult(agentSnapshot().toString(2))
                 "agent_confirm" -> textResult(agentCommand("confirm"))
                 "agent_cancel" -> textResult(agentCommand("cancel"))
+                "bench_models" -> textResult(benchModels(args))
                 else -> errorResult("Unknown tool: $name")
             }
         } catch (e: Exception) {
@@ -467,6 +489,31 @@ object PulseMcpServer {
         .put("isError", true)
 
     // ------------------------------------------------------------ tool impls
+
+    /**
+     * Runs the on-device model benchmark. Blocking and slow by design — it measures
+     * real inference on a real phone, so it takes minutes; the caller is a worker
+     * thread, never the main thread.
+     */
+    private fun benchModels(args: JSONObject): String {
+        val context = AgentRuntime.context ?: return errorText("Pulse is not running on this device yet.")
+        val models = args.optJSONArray("models")?.let { arr ->
+            (0 until arr.length()).map { arr.getString(it) }
+        } ?: emptyList()
+        val threads = args.optJSONArray("threads")?.let { arr ->
+            (0 until arr.length()).map { arr.getInt(it) }
+        } ?: listOf(4)
+        val options = OnDeviceModelBench.Options(
+            models = models,
+            threads = threads,
+            nnapi = args.optBoolean("nnapi", false),
+            warmup = args.optInt("warmup", 2).coerceIn(0, 10),
+            runs = args.optInt("runs", 7).coerceIn(1, 50),
+            goal = args.optString("goal").ifBlank { "Turn on Wi-Fi" },
+            stateOverride = args.optString("state").takeIf { it.isNotBlank() },
+        )
+        return OnDeviceModelBench.run(context, options).toString(2)
+    }
 
     private fun deviceState(): String {
         val context = AgentRuntime.context ?: return errorText("Pulse is not running on this device yet.")
@@ -600,8 +647,11 @@ object PulseMcpServer {
         return MobileActionExecutor.launchApp(context, name, query)
     }
 
+    private fun resolveOrchestrator(): AgentOrchestrator? =
+        AgentRuntime.orchestrator ?: AgentRuntime.context?.let { AgentRuntime.getOrCreate(it) }
+
     private fun agentRun(args: JSONObject): String {
-        val orchestrator = AgentRuntime.orchestrator ?: return errorText("The Pulse console is not open.")
+        val orchestrator = resolveOrchestrator() ?: return errorText("The Pulse agent is not available.")
         val prompt = args.optString("prompt")
         if (prompt.isBlank()) return errorText("prompt is required.")
         val timeoutMs = args.optLong("timeout_ms", 45_000L).coerceIn(5_000L, 180_000L)
@@ -635,7 +685,7 @@ object PulseMcpServer {
     }
 
     private fun agentCommand(command: String): String {
-        val orchestrator = AgentRuntime.orchestrator ?: return errorText("The Pulse console is not open.")
+        val orchestrator = resolveOrchestrator() ?: return errorText("The Pulse agent is not available.")
         val before = orchestrator.state.value
         postToMain {
             when (command) {
@@ -652,7 +702,7 @@ object PulseMcpServer {
     }
 
     private fun agentSnapshot(): JSONObject {
-        val orchestrator = AgentRuntime.orchestrator ?: return JSONObject().put("error", "console not open")
+        val orchestrator = resolveOrchestrator() ?: return JSONObject().put("error", "agent not available")
         val task = orchestrator.currentTask.value
         val out = JSONObject()
             .put("state", orchestrator.state.value.name)

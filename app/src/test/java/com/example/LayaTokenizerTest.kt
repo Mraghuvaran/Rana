@@ -40,7 +40,6 @@ class LayaTokenizerTest {
             ?: listOf(
                 File("src/test/resources/tokenizer_fixture.json"),
                 File("app/src/test/resources/tokenizer_fixture.json"),
-                File("/home/tictac/personal-phone-agent/apk_build/PhoneAgentApp/app/src/test/resources/tokenizer_fixture.json")
             ).firstOrNull { it.exists() }?.inputStream()
             ?: error("tokenizer_fixture.json not found")
         fixture = JSONObject(stream.readBytes().toString(Charsets.UTF_8))
@@ -128,7 +127,5 @@ class LayaTokenizerTest {
         listOf(
             File("src/main/assets/laya"),
             File("app/src/main/assets/laya"),
-            File("apk_build/PhoneAgentApp/app/src/main/assets/laya"),
-            File("/home/tictac/personal-phone-agent/apk_build/PhoneAgentApp/app/src/main/assets/laya"),
         ).firstOrNull { it.isDirectory } ?: error("laya assets dir not found (cwd=${File(".").absolutePath})")
 }

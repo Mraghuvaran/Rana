@@ -15,7 +15,7 @@ What it covers:
 
 Usage:
     tools/bench/verify_behaviour.py                    # the only attached device
-    tools/bench/verify_behaviour.py --serial RZCX80GX0YL
+    tools/bench/verify_behaviour.py --serial <DEVICE_SERIAL>
     tools/bench/verify_behaviour.py --cases toggle_on,toggle_already_on
     tools/bench/verify_behaviour.py --list
 """

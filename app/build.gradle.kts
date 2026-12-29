@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 
 plugins {
@@ -10,12 +11,23 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val signingProps = Properties().apply {
+  val f = rootProject.file("signing.properties")
+  if (f.exists()) f.inputStream().use { load(it) }
+}
+val releaseStorePath = signingProps.getProperty("storeFile") ?: System.getenv("KEYSTORE_PATH")
+val releaseStorePassword = signingProps.getProperty("storePassword") ?: System.getenv("STORE_PASSWORD")
+val releaseKeyAlias = signingProps.getProperty("keyAlias") ?: System.getenv("KEY_ALIAS") ?: "upload"
+val releaseKeyPassword = signingProps.getProperty("keyPassword") ?: System.getenv("KEY_PASSWORD")
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank() && file(releaseStorePath).exists() &&
+  !releaseStorePassword.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.pulseagent.plsjqv"
+    applicationId = "com.raghuvaran.pulse"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -26,11 +38,12 @@ android {
 
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      if (hasReleaseSigning) {
+        storeFile = file(releaseStorePath!!)
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -45,7 +58,7 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
     }
     debug { signingConfig = signingConfigs.getByName("debugConfig") }
   }

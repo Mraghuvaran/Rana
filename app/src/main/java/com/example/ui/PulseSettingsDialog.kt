@@ -545,6 +545,7 @@ fun PulseSettingsDialog(
                                         PulsePreferences.setCustomApiKey(context, it)
                                     },
                                     singleLine = true,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                     textStyle = TextStyle(
                                         color = au.textPrimary,
                                         fontSize = 13.sp

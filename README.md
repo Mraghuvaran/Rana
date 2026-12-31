@@ -214,6 +214,10 @@ The 628 MB `laya_int8.onnx` model file exceeds GitHub's standard 100 MB file lim
 
 ---
 
+## Support
+
+Pulse (Rana) is free and open-source. If it helps you, optional donations are welcome via UPI: `raghuvaranchowdary1@ybl`
+
 ## 📄 License
 
 Pulse is licensed under the [Apache License, Version 2.0](LICENSE).

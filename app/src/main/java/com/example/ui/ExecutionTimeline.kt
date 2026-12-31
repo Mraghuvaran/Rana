@@ -129,6 +129,7 @@ fun ExecutionTimeline(
 @Composable
 private fun liveStepAlpha(): Float {
     val reduceMotion = rememberReduceMotion()
+    if (reduceMotion) return 1f
     val transition = rememberInfiniteTransition(label = "LineupPulse")
     val alpha by transition.animateFloat(
         initialValue = 0.45f,
@@ -139,7 +140,7 @@ private fun liveStepAlpha(): Float {
         ),
         label = "liveAlpha"
     )
-    return if (reduceMotion) 1f else alpha
+    return alpha
 }
 
 @Composable

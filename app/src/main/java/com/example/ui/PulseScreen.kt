@@ -329,8 +329,10 @@ fun PulseScreen(
                             onMicClicked = onMicClicked,
                             onSubmit = {
                                 if (textInput.isNotBlank()) {
+                                    val submitted = textInput
+                                    textInput = ""
                                     keyboardController?.hide()
-                                    orchestrator.submitPrompt(textInput)
+                                    orchestrator.submitPrompt(submitted)
                                 }
                             }
                         )
@@ -382,7 +384,7 @@ private fun ConsoleHeader(
         PulseState.IDLE -> "Pulse" to "Autonomous phone operator"
         PulseState.LISTENING -> "Listening" to "Voice · $voiceName"
         PulseState.CONFIRMATION_REQUIRED -> "Authorisation" to "Action requires review"
-        PulseState.EXECUTING -> (statusMessage.ifBlank { "Running plan" }) to "Step ${completedSteps + 1} of ${totalSteps.coerceAtLeast(1)}"
+        PulseState.EXECUTING -> (statusMessage.ifBlank { "Running plan" }) to "Step ${(completedSteps + 1).coerceAtMost(totalSteps.coerceAtLeast(1))} of ${totalSteps.coerceAtLeast(1)}"
         PulseState.SUCCESS -> "Completed" to statusMessage
         PulseState.ERROR -> "Attention" to statusMessage
         PulseState.THINKING -> "Planning" to "Computing execution plan…"
